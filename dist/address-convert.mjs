@@ -38,19 +38,26 @@ export function matchRows(query, kind, rows, source) {
     for (const name of names) {
       const recognized = extract(qualifyAddress(name, parcel ? row.road : row.parcel)) || '';
       const converted = extract(parcel ? qualifyAddress(row.road, name) : qualifyAddress(row.parcel, row.road)) || '';
-      if (validatedParts(recognized)?.number == null || validatedParts(converted)?.number == null) continue;
+      // A 지번 with no road at all (row.road empty) is still a real lot; any other half-read row is dropped.
+      const roadless = parcel && !row.road;
+      if (validatedParts(recognized)?.number == null || (!roadless && validatedParts(converted)?.number == null)) continue;
       const key = `${normalizeKey(recognized)}|${normalizeKey(converted)}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      possible.push({recognizedAddress: recognized, convertedAddress: converted, recognizedKind: effectiveKind, source});
+      possible.push({recognizedAddress: recognized, convertedAddress: roadless ? '' : converted, recognizedKind: effectiveKind, source});
     }
   }
-  const exact = possible.filter(p => exactMatch(query, p.recognizedAddress));
+  const matching = possible.filter(p => exactMatch(query, p.recognizedAddress));
+  // The same lot once with its road and once without: the road wins.
+  const exact = matching.filter(p => !isRoadless(p) || !matching.some(o => !isRoadless(o)));
   // An omitted region can match several real addresses. Never pick the first arbitrarily.
   if (exact.length === 1) return outcome.success(exact[0]);
   if (possible.length) return outcome.noExactMatch((exact.length ? exact : possible).slice(0, 3));
   return outcome.notFound();
 }
+
+/** A lot the servers know with no road name (a field, a mountain lot): shown by its 지번 alone. */
+export const isRoadless = result => result?.recognizedKind === Kind.PARCEL && !result.convertedAddress;
 
 export function selectOutcome(outcomes) {
   if (outcomes.some(o => o.type === 'offline')) return outcome.offline();
@@ -149,16 +156,19 @@ export class AddressConverter {
   async run(query, keys) {
     const kind = classify(query);
     const outcomes = [];
+    // A lot found without a road: another server may still know its road, so it is kept only as the last answer.
+    let roadless = null;
     if (keys.vworld) {
       const result = await this.requestVworld(query, kind, keys.vworld);
-      if (result.type === 'success') return result;
-      outcomes.push(result);
+      if (result.type === 'success' && !isRoadless(result.result)) return result;
+      if (result.type === 'success') roadless = result; else outcomes.push(result);
     }
     if (keys.kakao) {
       const result = await this.requestKakao(query, kind, keys.kakao);
-      if (result.type === 'success') return result;
-      outcomes.push(result);
+      if (result.type === 'success' && !isRoadless(result.result)) return result;
+      if (result.type === 'success') roadless ??= result; else outcomes.push(result);
     }
+    if (roadless) return roadless;
     return outcomes.length ? selectOutcome(outcomes) : outcome.apiKeyMissing();
   }
 
@@ -178,7 +188,8 @@ export class AddressConverter {
         return this.failure(error?.timeout ? 'VWorld 응답 없음 · 키에 이 사이트 주소가 등록됐는지 확인하세요.' : 'VWorld 주소 서버 연결 오류');
       }
     }));
-    return results.find(r => r.type === 'success') || selectOutcome(results);
+    const found = results.filter(r => r.type === 'success');
+    return found.find(r => !isRoadless(r.result)) || found[0] || selectOutcome(results);
   }
 
   async requestKakao(query, kind, key) {

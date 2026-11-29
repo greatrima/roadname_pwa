@@ -4,7 +4,7 @@ import {
   automaticCandidate, assembleElements, rowsFromBoxes, CandidateTracker, AutoConversionPolicy, isSameAddressFamily,
   LABEL_LETTER, looksEnglish, englishSourceText, readInEnglish, bothForms,
 } from './address-core.mjs';
-import {AddressConverter, SOURCE_LABEL} from './address-convert.mjs';
+import {AddressConverter, SOURCE_LABEL, isRoadless} from './address-convert.mjs';
 import {AddressMemory, numberedWords} from './address-memory.mjs';
 import {AddressNotes, noteKey} from './address-notes.mjs';
 import {parseLocal, lookupLocal, gunzipText, correctNames, rememberDistrict, autoDistrict, mergeLocal, localEntries, replaceLocalFiles} from './local-address.mjs';
@@ -308,7 +308,7 @@ async function convertAddress(raw, confirmed = false, source = lastOcr?.text || 
       countOutcome(false); showError('일치하는 주소 없음');
       apiAlternatives.clear();
       const similar = result.suggestions.map(r => {
-        const c = makeCandidate(r.recognizedAddress, r.recognizedKind, {confidence: 0, manualOnly: true, alternativeTarget: r.convertedAddress});
+        const c = makeCandidate(r.recognizedAddress, r.recognizedKind, {confidence: 0, manualOnly: true, alternativeTarget: r.convertedAddress || NO_ROAD});
         apiAlternatives.set(identity(c), r);
         return c;
       });
@@ -321,12 +321,16 @@ async function convertAddress(raw, confirmed = false, source = lastOcr?.text || 
   }
 }
 
+const NO_ROAD = '도로명 없음';
 function showSuccess(r) {
   // While sorting, the address under the cell is in the form the rack's cells are written in.
-  const rack = sortingOn() ? activeRack() : null, shown = rack ? preferredForm(r, rack) : r.convertedAddress;
-  awaitingNetwork = false; setMapAddress(shown); diag.finish('완료', r.convertedAddress);
+  const roadless = isRoadless(r);
+  const rack = sortingOn() ? activeRack() : null, shown = roadless ? r.recognizedAddress : rack ? preferredForm(r, rack) : r.convertedAddress;
+  awaitingNetwork = false; setMapAddress(shown); diag.finish('완료', r.convertedAddress || NO_ROAD);
   setConverted(shown, 'success');
-  if (englishRead && (readInEnglish(englishPlace, r.recognizedAddress) || readInEnglish(englishPlace, r.convertedAddress))) showBothForms(roadForm(r), parcelForm(r));
+  // A lot with no road name (a field, a mountain lot): its 지번 as usual, "도로명 없음" small under it.
+  if (roadless) $('convertedText').append(Object.assign(document.createElement('small'), {className: 'no-road', textContent: NO_ROAD}));
+  else if (englishRead && (readInEnglish(englishPlace, r.recognizedAddress) || readInEnglish(englishPlace, r.convertedAddress))) showBothForms(roadForm(r), parcelForm(r));
   setStatus(`${SOURCE_LABEL[r.source]}에서 확인된 주소입니다.`);
   shownResult = r; cellSeenAt = null; showNote();
   noteDistrict(r);
@@ -1686,7 +1690,7 @@ Promise.resolve(navigator.permissions?.query?.({name: 'camera'})).catch(() => nu
 
 // ---- offline readiness (required files only; Tesseract is cached when first used) ----
 // The service worker's own cache name (sw.js), so files prepared here are the ones it serves.
-const CACHE = 'roadname-assets-v40', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
+const CACHE = 'roadname-assets-v41', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 if ('serviceWorker' in navigator) swReady = navigator.serviceWorker.register('./sw.js').then(() => Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000))])).catch(() => { $('cacheMessage').textContent = '오프라인 준비를 사용할 수 없습니다. 온라인 인식은 가능합니다.'; return null; });
 async function cacheFiles() { const res = await fetch('./cache-list.json'); if (!res.ok) throw new Error('파일 목록을 읽을 수 없습니다.'); return res.json(); }

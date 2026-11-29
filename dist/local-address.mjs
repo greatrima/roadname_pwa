@@ -186,7 +186,7 @@ export function rememberDistrict(recent, result) {
   const parts = parseParts(result.convertedAddress) || parseParts(result.recognizedAddress);
   const district = parts?.prefix.slice(1).join(' ');
   if (!parts || !parts.prefix[0] || !district) return recent;
-  const key = normalizeKey(result.convertedAddress), entry = {key, district: `${parts.prefix[0]}|${district}`};
+  const key = normalizeKey(result.convertedAddress || result.recognizedAddress), entry = {key, district: `${parts.prefix[0]}|${district}`};
   return [entry, ...(recent || []).filter(e => e.key !== key)].slice(0, RECENT);
 }
 
