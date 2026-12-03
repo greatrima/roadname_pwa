@@ -18,7 +18,7 @@ self.onmessage=async({data})=>{
   const loadMs=await load(),start=performance.now();
   const src=new OffscreenCanvas(data.width,data.height);src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data.pixels),data.width,data.height),0,0);
   status('글자 영역 찾는 중',40);
-  const scale=Math.min(1,960/Math.max(src.width,src.height)),w=Math.max(32,Math.round(src.width*scale/32)*32),h=Math.max(32,Math.round(src.height*scale/32)*32);
+  const scale=Math.min(1,(data.maxSide||960)/Math.max(src.width,src.height)),w=Math.max(32,Math.round(src.width*scale/32)*32),h=Math.max(32,Math.round(src.height*scale/32)*32);
   const input=new ort.Tensor('float32',OCRCore.resizeTensor(src,w,h,'det'),[1,3,h,w]);
   const detOutput=await sessions.det.run({[sessions.det.inputNames[0]]:input}),map=detOutput[sessions.det.outputNames[0]];
   const mapH=map.dims.at(-2),mapW=map.dims.at(-1),boxes=OCRCore.detectBoxes(map.data,mapW,mapH);input.dispose();for(const t of Object.values(detOutput))t.dispose();

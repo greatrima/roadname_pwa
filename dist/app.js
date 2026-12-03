@@ -9,6 +9,7 @@ import {AddressMemory, numberedWords} from './address-memory.mjs';
 import {AddressNotes, noteKey} from './address-notes.mjs';
 import {parseLocal, lookupLocal, gunzipText, correctNames, rememberDistrict, autoDistrict, mergeLocal, localEntries, replaceLocalFiles} from './local-address.mjs';
 import {parseRackLabel, describe as describeEntry, describeApartment, apartmentAddresses, apartmentCells, assignApartment, apartmentUnits, spreadUnits, placeApartment, locate, overlaps, piece, filledCount, exportText, importText, configured, cellCount, PRIORITY, cellSignal, staleCell} from './sorting.mjs';
+import {parse as parseSpecial, describe as describeSpecial, locate as locateSpecial, readTable as readSpecialTable} from './special-room.mjs';
 import {visibleRecent, addRecent} from './recent-address.mjs';
 import {regionLine} from './region-label.mjs';
 
@@ -53,7 +54,7 @@ const KEYS = {region: 'roadname-region', localities: 'roadname-localities', vwor
   kakao: 'roadname-kakao-key', map: 'roadname-map', engine: 'roadname-engine', continuous: 'roadname-continuous', offline: 'roadname-offline',
   developer: 'roadname-developer', hidden: 'roadname-hidden-buttons', alertVibrationOff: 'roadname-alert-vibration-off',
   alertSoundOff: 'roadname-alert-sound-off', memory: 'roadname-memory', notes: 'roadname-notes', memoryOff: 'roadname-memory-off', dictionaryChecked: 'roadname-dictionary-checked', installHint: 'roadname-install-hint-closed',
-  seenVersion: 'roadname-seen-version', sorting: 'roadname-sorting', local: 'roadname-local', recent: 'roadname-recent-districts',
+  seenVersion: 'roadname-seen-version', sorting: 'roadname-sorting', special: 'roadname-special', local: 'roadname-local', recent: 'roadname-recent-districts',
   offlineMode: 'roadname-offline-mode', recentLimit: 'roadname-recent-limit', recentMidnight: 'roadname-recent-midnight',
   recentAddresses: 'roadname-recent-addresses', recentOpen: 'roadname-recent-open', recentLines: 'roadname-recent-lines'};
 const store = {
@@ -166,6 +167,13 @@ function saveRegion() {
  * rack in use instead ("통상구: 내 구역") and opens the saved racks.
  */
 function showRegion() {
+  if (specialOn()) {
+    const title = `${Object.keys(specialState().tables).length}개 구`;
+    $('regionName').textContent = title;
+    $('regionButton').setAttribute('aria-label', `구수 편집, ${title}`);
+    if ($('regionValue')) settingsValues();
+    return;
+  }
   const sorting = sortingState();
   if (sorting.enabled) {
     const rack = sorting.racks.find(r => r.id === sorting.active) || sorting.racks[0], title = rack ? rackTitle(rack) : '구분대 설정';
@@ -325,7 +333,7 @@ const NO_ROAD = '도로명 없음';
 function showSuccess(r) {
   // While sorting, the address under the cell is in the form the rack's cells are written in.
   const roadless = isRoadless(r);
-  const rack = sortingOn() ? activeRack() : null, shown = roadless ? r.recognizedAddress : rack ? preferredForm(r, rack) : r.convertedAddress;
+  const rack = sortingState().enabled && !specialOn() ? activeRack() : null, shown = roadless ? r.recognizedAddress : specialOn() ? roadForm(r) : rack ? preferredForm(r, rack) : r.convertedAddress;
   awaitingNetwork = false; setMapAddress(shown); diag.finish('완료', r.convertedAddress || NO_ROAD);
   setConverted(shown, 'success');
   // A lot with no road name (a field, a mountain lot): its 지번 as usual, "도로명 없음" small under it.
@@ -681,7 +689,7 @@ function selectedCanvas() { const c = document.createElement('canvas'); c.width 
 let ocrQueue = Promise.resolve();
 function disposePaddle() { paddle?.terminate(); paddle = null; liveReady = false; if (paddleReject) { paddleReject(new Error('취소됨')); paddleReject = null; } }
 async function disposeTess() { const current = tess; tess = null; if (current) await current.terminate(); }
-function paddleRecognize(canvas, onProgress) {
+function paddleRecognize(canvas, onProgress, maxSide) {
   const run = () => new Promise((resolve, reject) => {
     if (!window.Worker || !window.OffscreenCanvas) { reject(new Error('이 Safari에서는 PaddleOCR 실행에 필요한 기능이 없습니다. iOS를 업데이트하거나 Tesseract를 선택해주세요.')); return; }
     if (!canvas.width || canvas.width < 2) { reject(new Error('취소됨')); return; }
@@ -691,7 +699,7 @@ function paddleRecognize(canvas, onProgress) {
     // A worker that failed to start (offline, missing file) answers nothing again: start a new one next time.
     paddle.onerror = e => { paddleReject = null; reject(new Error(e.message || '한국어 인식기를 실행하지 못했습니다. 페이지를 다시 열어주세요.')); disposePaddle(); };
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-    paddle.postMessage({width: canvas.width, height: canvas.height, pixels: pixels.buffer}, [pixels.buffer]);
+    paddle.postMessage({width: canvas.width, height: canvas.height, pixels: pixels.buffer, maxSide}, [pixels.buffer]);
   });
   const task = ocrQueue.then(run, run);
   ocrQueue = task.catch(() => {});
@@ -953,6 +961,76 @@ function renderMemoryList() {
 
 // ---- "아파트 사전설정" of the active rack: name, main address, shops' addresses with commas, and the 동별 칸 table ----
 let editingApartment = null;
+// ---- 구수 편집: each 구 with its table; a photo of the 구분표 is read into its 구 (one PaddleOCR pass, split by
+// the 구 numbers down the left side), any 구 corrected, added or removed by hand. ----
+let editingSpecial = null;
+function renderSpecial() {
+  const tables = specialState().tables, numbers = Object.keys(tables).map(Number).sort((a, b) => a - b);
+  $('specialList').replaceChildren(...numbers.map(number => {
+    const row = document.createElement('button'), problems = parseSpecial(tables[number]).problems;
+    row.append(Object.assign(document.createElement('b'), {textContent: `${number}구`}),
+      Object.assign(document.createElement('span'), {textContent: tables[number]}));
+    if (problems.length) row.append(Object.assign(document.createElement('em'), {textContent: `못 읽음: ${problems.join(', ')}`}));
+    row.onclick = () => { editingSpecial = number; showSettingsPage('specialGu'); };
+    return row;
+  }));
+  $('specialClearCard').hidden = !numbers.length;
+}
+function renderSpecialGu() {
+  const text = editingSpecial != null ? specialState().tables[editingSpecial] || '' : '';
+  $('settingsTitle').textContent = editingSpecial != null ? `${editingSpecial}구` : '구 추가';
+  $('specialNumber').value = editingSpecial ?? '';
+  $('specialText').value = text;
+  $('deleteSpecial').hidden = editingSpecial == null;
+  showSpecialProblems();
+}
+function showSpecialProblems() {
+  const problems = parseSpecial($('specialText').value).problems;
+  $('specialProblems').textContent = problems.length ? `못 읽음: ${problems.join(', ')}` : '';
+}
+$('specialText').oninput = showSpecialProblems;
+$('specialAdd').onclick = () => { editingSpecial = null; showSettingsPage('specialGu'); };
+$('saveSpecial').onclick = () => {
+  const number = parseInt($('specialNumber').value, 10), text = $('specialText').value.trim();
+  if (!(number > 0)) { $('specialNumber').focus(); return; }
+  const state = specialState();
+  if (editingSpecial != null) delete state.tables[editingSpecial];
+  if (text) state.tables[number] = text; else delete state.tables[number];
+  saveSpecial(state); showSorting(); showSettingsPage('special');
+};
+$('deleteSpecial').onclick = () => {
+  const state = specialState();
+  delete state.tables[editingSpecial]; saveSpecial(state); showSorting(); showSettingsPage('special');
+};
+$('specialClear').onclick = () => {
+  if (!confirm('구를 모두 지울까요?')) return;
+  const state = specialState(); state.tables = {}; saveSpecial(state); showSorting(); renderSpecial(); settingsValues();
+};
+$('specialPhoto').onclick = () => $('specialCapture').click();
+$('specialPick').onclick = () => $('specialUpload').click();
+$('specialCapture').onchange = $('specialUpload').onchange = e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void readSpecialPhoto(file); };
+/** The sheet is read at a larger size than a letter (many small lines); the 구 read replace those of the same number. */
+async function readSpecialPhoto(file) {
+  const message = $('specialMessage');
+  message.textContent = '사진 여는 중…';
+  try {
+    const bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});
+    const factor = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * factor); canvas.height = Math.round(bitmap.height * factor);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close?.();
+    const result = await paddleRecognize(canvas, data => { message.textContent = data.text; }, 1600);
+    const lines = (result.lines || []).map(l => ({text: l.text, ...l.box}));
+    const read = readSpecialTable(lines, Math.max(1, ...lines.map(l => l.right)));
+    const numbers = Object.keys(read);
+    if (!numbers.length) { message.textContent = '구 번호를 찾지 못했어요'; return; }
+    const state = specialState(); Object.assign(state.tables, read); saveSpecial(state);
+    // In the order on the sheet, so a misread number ("50" between 60 and the end) stands out.
+    message.textContent = `${numbers.length}개 구를 읽었어요 (${(read.order || numbers).join(', ')}). 틀린 곳은 눌러서 고치세요`;
+    renderSpecial(); settingsValues(); showSorting();
+  } catch (error) {
+    message.textContent = error?.message === '취소됨' ? '' : `읽지 못했어요: ${error?.message || error}`;
+  }
+}
 function renderApartments() {
   const rack = activeRack();
   $('apartmentList').replaceChildren(...(rack?.apartments || []).map((a, i) => {
@@ -1050,6 +1128,8 @@ function showSettingsPage(name) {
   if (settingsPage === 'recentPage') renderRecentPage();
   if (settingsPage === 'apartments') renderApartments();
   if (settingsPage === 'apartment') renderApartment();
+  if (settingsPage === 'special') renderSpecial();
+  if (settingsPage === 'specialGu') renderSpecialGu();
   settingsValues();
   $('settingsDialog').scrollTop = scroll;
 }
@@ -1063,7 +1143,7 @@ function openSettings(page = 'main') {
 for (const button of document.querySelectorAll('#settingsDialog [data-open]')) button.onclick = () => showSettingsPage(button.dataset.open);
 $('settingsBack').onclick = () => showSettingsPage(settingsBackTo);
 $('settingsDialog').addEventListener('cancel', e => { if (settingsPage !== 'main' && settingsPage !== 'assign') { e.preventDefault(); showSettingsPage(settingsBackTo); } });
-$('settingsButton').onclick = () => openSettings(); $('regionButton').onclick = () => openSettings(sortingOn() ? 'racks' : 'region'); $('closeSettings').onclick = () => $('settingsDialog').close();
+$('settingsButton').onclick = () => openSettings(); $('regionButton').onclick = () => openSettings(specialOn() ? 'special' : sortingOn() ? 'racks' : 'region'); $('closeSettings').onclick = () => $('settingsDialog').close();
 $('regionProvince').onchange = () => { renderCities(); saveRegion(); };
 $('regionCity').onchange = () => { renderGus(); saveRegion(); };
 $('regionGu').onchange = () => { renderLocalities(); saveRegion(); };
@@ -1171,7 +1251,19 @@ function sortingState() {
 const saveSorting = state => store.set(KEYS.sorting, JSON.stringify(state));
 /** "통상구: 내 구역": the 시·군·구 the rack was made in, then its name. */
 function rackTitle(rack) { return rack.district ? `${rack.district}: ${rack.name}` : rack.name; }
-const sortingOn = () => sortingState().enabled;
+const sortingOn = () => sortingState().enabled || specialOn();
+
+// ---- "특수실": the room's 구 and their 구분표 (read from a photo, corrected by hand), as on Android
+// (special-room.mjs). Kept in this browser only. One mode at a time: 변환기, 순로구분 or 특수실. ----
+function specialState() {
+  try {
+    const s = JSON.parse(store.get(KEYS.special) || '{}');
+    return {enabled: !!s.enabled, tables: s.tables && typeof s.tables === 'object' ? s.tables : {}};
+  } catch { return {enabled: false, tables: {}}; }
+}
+const saveSpecial = state => store.set(KEYS.special, JSON.stringify(state));
+const specialOn = () => specialState().enabled;
+const appMode = () => (specialOn() ? 'special' : sortingState().enabled ? 'sorting' : 'converter');
 const activeRack = (state = sortingState()) => state.racks.find(r => r.id === state.active) || state.racks[0] || null;
 function changeRack(id, change) { const state = sortingState(), rack = state.racks.find(r => r.id === id); if (rack) { change(rack); saveSorting(state); } }
 /** A new rack, named; a name already used gets "(2)", so an imported rack never replaces one. */
@@ -1223,28 +1315,38 @@ function showNoAddress() {
 }
 function showSorting(fresh = false) {
   const card = $('sortingCard'), cell = $('sortingCell'), assign = $('sortingAssign'), state = sortingState(), r = shownResult;
-  placeSortingCard(state.enabled);
-  $('appTitle').textContent = state.enabled ? '순로구분' : '도로명변환기';
+  const special = specialOn(), on = state.enabled || special;
+  placeSortingCard(on);
+  $('appTitle').textContent = special ? '특수실' : on ? '순로구분' : '도로명변환기';
   showRegion();
-  if (!state.enabled || !r) { card.className = state.enabled ? 'top' : ''; cell.hidden = true; assign.hidden = true; return false; }
-  const rack = activeRack(state);
-  const verdict = rack ? locate(rack, roadForm(r), parcelForm(r), `${sortingSource}\n${$('addressInput').value}`) : {state: 'notConfigured'};
+  if (!on || !r) { card.className = on ? 'top' : ''; cell.hidden = true; assign.hidden = true; return false; }
+  const rack = special ? null : activeRack(state);
+  const source = `${sortingSource}\n${$('addressInput').value}\n${$('detailText').textContent}`;
+  const verdict = special ? locateSpecial(specialState().tables, roadForm(r), parcelForm(r), '', source)
+    : rack ? locate(rack, roadForm(r), parcelForm(r), source) : {state: 'notConfigured'};
   cell.onclick = null;
   let tone;
-  if (verdict.cell) {
+  if (verdict.cell && special) {
+    tone = cellTone(verdict.cell);
+    cell.replaceChildren(document.createTextNode(String(verdict.cell)), Object.assign(document.createElement('small'), {textContent: '구'}));
+    cell.setAttribute('aria-label', `${verdict.cell}구`);
+  } else if (verdict.cell) {
     tone = cellTone(verdict.cell);
     cell.replaceChildren(...cellText(verdict.cell, verdict.outside ? ' 구역 밖' : ''));
     if (verdict.apartment) cell.append(Object.assign(document.createElement('span'), {className: 'cell-apartment', textContent: [verdict.apartment, verdict.unit].filter(Boolean).join(' ')}));
     cell.setAttribute('aria-label', `${verdict.cell}번 칸${verdict.outside ? ' (구역 밖)' : ''}`);
   } else {
     tone = {notMine: 'not-mine', unassigned: 'unassigned'}[verdict.state] || 'setup';
-    cell.textContent = {notMine: '구역 아님', unassigned: '칸 미지정'}[verdict.state] || '구분대 설정 ›';
+    cell.textContent = special ? (verdict.state === 'notMine' ? '구 없음' : '구수 편집 ›')
+      : {notMine: '구역 아님', unassigned: '칸 미지정'}[verdict.state] || '구분대 설정 ›';
     cell.removeAttribute('aria-label');
-    if (verdict.state === 'notConfigured') cell.onclick = () => { if (rack) { editingRack = rack.id; openSettings('rack'); } else openSettings('racks'); };
+    if (verdict.state === 'notConfigured') {
+      cell.onclick = () => { if (special) openSettings('special'); else if (rack) { editingRack = rack.id; openSettings('rack'); } else openSettings('racks'); };
+    }
   }
   card.className = `sorting-card ${tone}${verdict.cell ? '' : ' state'}${card.parentNode === $('informationScroll') ? ' top' : ''}`;
   cell.hidden = false;
-  assign.hidden = verdict.state === 'notConfigured' || (verdict.cell && !verdict.outside);
+  assign.hidden = special || verdict.state === 'notConfigured' || (verdict.cell && !verdict.outside);
   if (!fresh || !verdict.cell) return false;
   const signal = cellSignal(lastCell, verdict.cell);
   lastCell = verdict.cell;
@@ -1273,21 +1375,24 @@ $('sortingAssign').onclick = () => {
 
 function sortingValues() {
   const state = sortingState(), rack = activeRack(state);
-  $('sortingModeToggle').checked = state.enabled;
+  $('appMode').value = appMode();
+  $('specialValue').textContent = `${Object.keys(specialState().tables).length}개 구`;
   $('rackValue').textContent = rack ? `${rackTitle(rack)}${configured(rack) ? ` · ${rack.columns}×${rack.rows}` : ''}` : '설정 안 됨';
   $('rackListValue').textContent = `${state.racks.length}개`;
   $('sortingPriority').value = rack?.priority || PRIORITY.ROAD;
   $('sortingOutside').value = rack?.outside || '';
   $('sortingChangeSound').checked = state.changeSound;
 }
-$('sortingModeToggle').onchange = () => {
-  const state = sortingState();
-  state.enabled = $('sortingModeToggle').checked; saveSorting(state);
-  // 48: sorting reads letter after letter, so continuous scan comes on with it (it can be turned off again).
-  if (state.enabled && !continuousScan()) { store.set(KEYS.continuous, '1'); $('continuousScan').checked = true; if (liveCamera() && !scanning && !selected) startScanning(); updateScanUi(); }
+$('appMode').onchange = () => {
+  const mode = $('appMode').value, state = sortingState(), special = specialState();
+  state.enabled = mode === 'sorting'; saveSorting(state);
+  special.enabled = mode === 'special'; saveSpecial(special);
+  // 48: both read letter after letter, so continuous scan comes on with them (it can be turned off again).
+  if (mode !== 'converter' && !continuousScan()) { store.set(KEYS.continuous, '1'); $('continuousScan').checked = true; if (liveCamera() && !scanning && !selected) startScanning(); updateScanUi(); }
   showSorting();
-  // Switched on without a rack: straight to making one.
-  if (state.enabled && !activeRack()) { editingRack = addRack('내 구역').id; showSettingsPage('rack'); }
+  // Switched on with nothing to go by: straight to making it.
+  if (mode === 'sorting' && !activeRack()) { editingRack = addRack('내 구역').id; showSettingsPage('rack'); }
+  if (mode === 'special' && !Object.keys(special.tables).length) showSettingsPage('special');
 };
 $('openImportFromSorting').onclick = () => showSettingsPage('import');
 $('exportActiveRack').onclick = async () => {
@@ -1690,7 +1795,7 @@ Promise.resolve(navigator.permissions?.query?.({name: 'camera'})).catch(() => nu
 
 // ---- offline readiness (required files only; Tesseract is cached when first used) ----
 // The service worker's own cache name (sw.js), so files prepared here are the ones it serves.
-const CACHE = 'roadname-assets-v41', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
+const CACHE = 'roadname-assets-v42', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 if ('serviceWorker' in navigator) swReady = navigator.serviceWorker.register('./sw.js').then(() => Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000))])).catch(() => { $('cacheMessage').textContent = '오프라인 준비를 사용할 수 없습니다. 온라인 인식은 가능합니다.'; return null; });
 async function cacheFiles() { const res = await fetch('./cache-list.json'); if (!res.ok) throw new Error('파일 목록을 읽을 수 없습니다.'); return res.json(); }

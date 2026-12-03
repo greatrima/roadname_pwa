@@ -1,14 +1,15 @@
 {
   "required": [
     "./index.html",
-    "./app.js?v=41",
-    "./style.css?v=41",
+    "./app.js?v=42",
+    "./style.css?v=42",
     "./address-core.mjs",
     "./address-convert.mjs",
     "./address-suggest.mjs",
     "./address-memory.mjs",
     "./address-notes.mjs",
     "./sorting.mjs",
+    "./special-room.mjs",
     "./local-address.mjs",
     "./recent-address.mjs",
     "./region-label.mjs",
