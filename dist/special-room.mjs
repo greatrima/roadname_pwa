@@ -37,6 +37,15 @@ const HANGUL_ONLY = /^[가-힣]+$/;
 
 export const squeeze = text => String(text || '').replace(WHITESPACE, '');
 
+/**
+ * The sheet is a work document: "KOREA POST" is printed faintly behind it and read as "KOREAY", "POS1"… A piece
+ * with no Hangul that looks like either word is that, never a place ("남안산IC" keeps its Hangul).
+ */
+export const isWatermark = text => {
+  const t = String(text || '').trim();
+  return !!t && !/[가-힣]/.test(t) && /^[A-Za-z0-9\s.·,'-]+$/.test(t) && /KOR|ORE|REA|POS|OST/i.test(t);
+};
+
 function entry(fields) {
   return {kind: SpecialKind.PARCEL, name: '', from: null, to: null, parity: 'ALL', sub: null, complex: null, text: '', ...fields};
 }
@@ -119,7 +128,7 @@ export function parse(text) {
 
   for (const raw of pieces(text)) {
     const piece = raw.trim().replace(WHITESPACE, ' ');
-    if (!piece || piece === '~') continue;
+    if (!piece || piece === '~' || isWatermark(piece)) continue;
     // "~4로 32-74짝", "~길": another road of the one before.
     const family = FAMILY.exec(piece);
     if (family) {
@@ -288,7 +297,8 @@ function rowsOf(lines) {
  */
 export function readTable(lines, imageWidth) {
   const tolerance = Math.max(8, imageWidth / 40);
-  const cleaned = lines.map(l => ({...l, text: cleanLine(l.text)})).filter(l => l.text);
+  const cleaned = lines.map(l => ({...l, text: cleanLine(l.text).split(/,\s*/).filter(part => !isWatermark(part)).join(', ')}))
+    .filter(l => l.text);
   const leftmost = line => !cleaned.some(other => other !== line && other.left < line.left &&
     other.bottom > centerY(line) && other.top < centerY(line) && !FOOTER.test(other.text));
   const markers = cleaned.map(line => [line, MARKER.exec(line.text)])

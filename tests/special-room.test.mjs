@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parse, describe, locate, readTable, configured} from '../dist/special-room.mjs';
+import {parse, describe, locate, readTable, configured, isWatermark} from '../dist/special-room.mjs';
 
 // "특수실" tables written the room's way. Invented places only, in the marks of a real 구분표 (as on Android).
 const t53 = `우정동 377*1, 994-6, 8, 9 [가람상가 3차],
@@ -140,4 +140,19 @@ test('special room: a crooked photo with the table lines read as bars', () => {
   assert.equal(tables[60], '초록동 736, 737,\n743[0](엔즈타워),\n원포공원 1로71,\n초지 2로 11.41.43,');
   assert.ok(tables[61].startsWith('초록동, 723*0'));
   for (const [number, text] of Object.entries(tables)) assert.deepEqual(parse(text).problems, [], `${number}: ${text}`);
+});
+
+test('special room: the "KOREA POST" printed behind the sheet is left out', () => {
+  for (const read of ['KOREAY', 'KOREA POST', 'POS1', 'KOREA', 'OREA P']) assert.ok(isWatermark(read), read);
+  for (const kept of ['남우정IC', '누리플렉스', 'IC', '센트럴숲']) assert.ok(!isWatermark(kept), kept);
+  const block = parse('원포공원 1로71,, KOREAY');
+  assert.deepEqual(block.problems, []);
+  assert.deepEqual(block.entries.map(describe), ['원포공원1로 71']);
+  const tables = readTable([
+    line('초록동 736, 737,', 270, 1200),
+    line('60', 222, 1260, 250),
+    line('원포공원 1로71, KOREAY', 270, 1250),
+    line('KOREA POST', 600, 1320, 900),
+  ], 1500);
+  assert.equal(tables[60], '초록동 736, 737,\n원포공원 1로71');
 });
