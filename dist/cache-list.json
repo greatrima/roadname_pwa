@@ -1,8 +1,8 @@
 {
   "required": [
     "./index.html",
-    "./app.js?v=44",
-    "./style.css?v=44",
+    "./app.js?v=45",
+    "./style.css?v=45",
     "./address-core.mjs",
     "./address-convert.mjs",
     "./address-suggest.mjs",

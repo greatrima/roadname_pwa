@@ -1033,21 +1033,28 @@ function showSpecialArea() {
   if (!specialArea || !k) return;
   Object.assign(box.style, {left: `${specialArea.x * k}px`, top: `${specialArea.y * k}px`, width: `${specialArea.w * k}px`, height: `${specialArea.h * k}px`});
 }
+// The box's edges and corners are dragged in or out (the photo itself still scrolls the page).
 {
-  let from = null;
+  let edge = null;
   const at = e => {
     const canvas = $('specialCanvas'), rect = canvas.getBoundingClientRect(), k = canvas.width / rect.width;
     return {x: Math.max(0, Math.min(canvas.width, (e.clientX - rect.left) * k)), y: Math.max(0, Math.min(canvas.height, (e.clientY - rect.top) * k))};
   };
-  const stage = $('specialStage');
-  stage.onpointerdown = e => { from = at(e); stage.setPointerCapture(e.pointerId); e.preventDefault(); };
-  stage.onpointermove = e => {
-    if (!from) return;
-    const to = at(e), area = {x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), w: Math.abs(to.x - from.x), h: Math.abs(to.y - from.y)};
-    // A tap or a tiny drag keeps the area as it was.
-    if (area.w > 24 && area.h > 24) { specialArea = area; showSpecialArea(); }
-  };
-  stage.onpointerup = stage.onpointercancel = () => { from = null; };
+  for (const grip of document.querySelectorAll('#specialBox .grip')) {
+    grip.onpointerdown = e => { edge = grip.dataset.edge; grip.setPointerCapture(e.pointerId); e.preventDefault(); };
+    grip.onpointermove = e => {
+      if (!edge || !specialArea) return;
+      const p = at(e), min = Math.max(40, $('specialCanvas').width / 20);
+      let left = specialArea.x, top = specialArea.y, right = specialArea.x + specialArea.w, bottom = specialArea.y + specialArea.h;
+      if (edge.includes('n')) top = Math.min(p.y, bottom - min);
+      if (edge.includes('s')) bottom = Math.max(p.y, top + min);
+      if (edge.includes('w')) left = Math.min(p.x, right - min);
+      if (edge.includes('e')) right = Math.max(p.x, left + min);
+      specialArea = {x: left, y: top, w: right - left, h: bottom - top};
+      showSpecialArea();
+    };
+    grip.onpointerup = grip.onpointercancel = () => { edge = null; };
+  }
 }
 $('specialRetake').onclick = () => $('specialCapture').click();
 $('specialRead').onclick = () => {
@@ -1841,7 +1848,7 @@ Promise.resolve(navigator.permissions?.query?.({name: 'camera'})).catch(() => nu
 
 // ---- offline readiness (required files only; Tesseract is cached when first used) ----
 // The service worker's own cache name (sw.js), so files prepared here are the ones it serves.
-const CACHE = 'roadname-assets-v44', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
+const CACHE = 'roadname-assets-v45', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 if ('serviceWorker' in navigator) swReady = navigator.serviceWorker.register('./sw.js').then(() => Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000))])).catch(() => { $('cacheMessage').textContent = '오프라인 준비를 사용할 수 없습니다. 온라인 인식은 가능합니다.'; return null; });
 async function cacheFiles() { const res = await fetch('./cache-list.json'); if (!res.ok) throw new Error('파일 목록을 읽을 수 없습니다.'); return res.json(); }
