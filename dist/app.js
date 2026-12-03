@@ -1008,16 +1008,61 @@ $('specialClear').onclick = () => {
 };
 $('specialPhoto').onclick = () => $('specialCapture').click();
 $('specialPick').onclick = () => $('specialUpload').click();
-$('specialCapture').onchange = $('specialUpload').onchange = e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void readSpecialPhoto(file); };
-/** The sheet is read at a larger size than a letter (many small lines); the 구 read replace those of the same number. */
-async function readSpecialPhoto(file) {
+$('specialCapture').onchange = $('specialUpload').onchange = e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void openSpecialPhoto(file); };
+// The photo first, then the part to read: dragged out on it (the whole photo until then), so a neighbouring sheet
+// or a shelf label at the edge stays out.
+let specialImage = null, specialArea = null;
+async function openSpecialPhoto(file) {
   const message = $('specialMessage');
   message.textContent = '사진 여는 중…';
   try {
     const bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});
-    const factor = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement('canvas');
+    const factor = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height)), canvas = $('specialCanvas');
     canvas.width = Math.round(bitmap.width * factor); canvas.height = Math.round(bitmap.height * factor);
     canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close?.();
+    specialImage = canvas; specialArea = {x: 0, y: 0, w: canvas.width, h: canvas.height};
+    message.textContent = '';
+    showSettingsPage('specialCrop');
+    requestAnimationFrame(showSpecialArea);
+  } catch (error) {
+    message.textContent = `사진을 열지 못했어요: ${error?.message || error}`;
+  }
+}
+function showSpecialArea() {
+  const canvas = $('specialCanvas'), box = $('specialBox'), k = canvas.clientWidth / canvas.width;
+  if (!specialArea || !k) return;
+  Object.assign(box.style, {left: `${specialArea.x * k}px`, top: `${specialArea.y * k}px`, width: `${specialArea.w * k}px`, height: `${specialArea.h * k}px`});
+}
+{
+  let from = null;
+  const at = e => {
+    const canvas = $('specialCanvas'), rect = canvas.getBoundingClientRect(), k = canvas.width / rect.width;
+    return {x: Math.max(0, Math.min(canvas.width, (e.clientX - rect.left) * k)), y: Math.max(0, Math.min(canvas.height, (e.clientY - rect.top) * k))};
+  };
+  const stage = $('specialStage');
+  stage.onpointerdown = e => { from = at(e); stage.setPointerCapture(e.pointerId); e.preventDefault(); };
+  stage.onpointermove = e => {
+    if (!from) return;
+    const to = at(e), area = {x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), w: Math.abs(to.x - from.x), h: Math.abs(to.y - from.y)};
+    // A tap or a tiny drag keeps the area as it was.
+    if (area.w > 24 && area.h > 24) { specialArea = area; showSpecialArea(); }
+  };
+  stage.onpointerup = stage.onpointercancel = () => { from = null; };
+}
+$('specialRetake').onclick = () => $('specialCapture').click();
+$('specialRead').onclick = () => {
+  if (!specialImage || !specialArea) return;
+  const {x, y, w, h} = specialArea, crop = document.createElement('canvas');
+  crop.width = Math.round(w); crop.height = Math.round(h);
+  crop.getContext('2d').drawImage(specialImage, x, y, w, h, 0, 0, crop.width, crop.height);
+  showSettingsPage('special');
+  void readSpecialArea(crop);
+};
+/** The sheet is read at a larger size than a letter (many small lines); the 구 read replace those of the same number. */
+async function readSpecialArea(canvas) {
+  const message = $('specialMessage');
+  message.textContent = '읽는 중…';
+  try {
     const result = await paddleRecognize(canvas, data => { message.textContent = data.text; }, 1600);
     const lines = (result.lines || []).map(l => ({text: l.text, ...l.box}));
     const read = readSpecialTable(lines, Math.max(1, ...lines.map(l => l.right)));
@@ -1130,6 +1175,7 @@ function showSettingsPage(name) {
   if (settingsPage === 'apartment') renderApartment();
   if (settingsPage === 'special') renderSpecial();
   if (settingsPage === 'specialGu') renderSpecialGu();
+  if (settingsPage === 'specialCrop') requestAnimationFrame(showSpecialArea);
   settingsValues();
   $('settingsDialog').scrollTop = scroll;
 }
@@ -1795,7 +1841,7 @@ Promise.resolve(navigator.permissions?.query?.({name: 'camera'})).catch(() => nu
 
 // ---- offline readiness (required files only; Tesseract is cached when first used) ----
 // The service worker's own cache name (sw.js), so files prepared here are the ones it serves.
-const CACHE = 'roadname-assets-v42', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
+const CACHE = 'roadname-assets-v43', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 if ('serviceWorker' in navigator) swReady = navigator.serviceWorker.register('./sw.js').then(() => Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000))])).catch(() => { $('cacheMessage').textContent = '오프라인 준비를 사용할 수 없습니다. 온라인 인식은 가능합니다.'; return null; });
 async function cacheFiles() { const res = await fetch('./cache-list.json'); if (!res.ok) throw new Error('파일 목록을 읽을 수 없습니다.'); return res.json(); }

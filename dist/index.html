@@ -8,7 +8,7 @@
   <title>도로명변환기</title>
   <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./apple-touch-icon.png?v=2">
   <link rel="icon" type="image/png" href="./icon-192.png?v=2">
-  <link rel="stylesheet" href="./style.css?v=42">
+  <link rel="stylesheet" href="./style.css?v=43">
 </head>
 <body>
  <main class="app-shell">
@@ -162,6 +162,10 @@
   <div class="setting-card" id="specialClearCard" hidden><button id="specialClear" class="danger-row">전체 지우기</button></div>
   <input id="specialCapture" type="file" accept="image/*" capture="environment" hidden><input id="specialUpload" type="file" accept="image/*" hidden>
   </div>
+  <div class="settings-page" data-page="specialCrop" data-title="읽을 곳 고르기" data-back="special" hidden>
+  <div id="specialStage" class="special-stage"><canvas id="specialCanvas" width="1" height="1"></canvas><div id="specialBox" class="special-box"></div></div>
+  <div class="rack-actions"><button id="specialRetake" class="secondary">다시 찍기</button><button id="specialRead" class="primary">읽기</button></div>
+  </div>
   <div class="settings-page" data-page="specialGu" data-title="구" data-back="special" hidden>
   <div class="setting-group"><label for="specialNumber">구 번호</label><input id="specialNumber" type="text" inputmode="numeric" maxlength="3" autocomplete="off"></div>
   <div class="setting-group"><label for="specialText">주소·건물</label><textarea id="specialText" rows="9" spellcheck="false" autocomplete="off"></textarea></div>
@@ -280,5 +284,5 @@
    });
  })();
  </script>
- <script src="./vendor/tesseract.min.js" defer></script><script type="module" src="./app.js?v=42"></script>
+ <script src="./vendor/tesseract.min.js" defer></script><script type="module" src="./app.js?v=43"></script>
 </body></html>
