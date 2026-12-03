@@ -239,16 +239,48 @@ export function namedIn(e, texts) {
   return texts.some(text => forms.some(f => text.includes(f)) && (!complex || text.includes(complex)));
 }
 
+/**
+ * Whether an entry is a real address of the region's data (local-address.mjs parseLocal): 'ok', 'missing', or
+ * 'unchecked' when it cannot be told (no data, or a place: the data carries no building names). A road or 동 must be
+ * there and, with numbers, have a building or lot among them; a one-letter "place" is a stray mark, never a name.
+ */
+export function checkEntry(e, data) {
+  if (e.kind === SpecialKind.PLACE) return e.name.length < 2 ? 'missing' : 'unchecked';
+  if (!data) return 'unchecked';
+  const numbers = (e.kind === SpecialKind.ROAD ? data.roadNumbers : data.parcelNumbers)?.get(e.name);
+  if (!numbers) return 'missing';
+  if (e.from == null) return 'ok';
+  for (const n of numbers) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(n);
+    if (m && covers(e, +m[1], m[2] != null ? +m[2] : null)) return 'ok';
+  }
+  return 'missing';
+}
+
+/** One 구's table checked against the region's data: what is not read, not there, and could not be checked. */
+export function check(text, data) {
+  const {entries, problems} = parse(text);
+  const missing = [], unchecked = [];
+  for (const e of entries) {
+    const state = checkEntry(e, data);
+    if (state === 'missing') missing.push(describe(e));
+    else if (state === 'unchecked' && e.kind === SpecialKind.PLACE) unchecked.push(describe(e));
+  }
+  return {problems, missing: [...new Set(missing)], unchecked: [...new Set(unchecked)]};
+}
+
 /** Tables (by 구 number, as written) with something readable. */
 export const configured = tables => Object.values(tables || {}).some(text => parse(text).entries.length > 0);
 
 /**
  * The 구 for the converted address, given in both forms; `buildingName` is the server's name of the building and
  * `source` what was read off the mail's recipient, for the places and 단지 on the tables.
+ * With the region's `data`, only entries that are real addresses there count (checkEntry).
  * Returns {cell} or {state: 'notConfigured' | 'notMine'}.
  */
-export function locate(tables, road, parcel, buildingName = '', source = '') {
-  const parsed = Object.entries(tables || {}).map(([number, text]) => [+number, parse(text).entries]);
+export function locate(tables, road, parcel, buildingName = '', source = '', data = null) {
+  const parsed = Object.entries(tables || {})
+    .map(([number, text]) => [+number, parse(text).entries.filter(e => checkEntry(e, data) !== 'missing')]);
   if (!parsed.some(([, entries]) => entries.length)) return {state: 'notConfigured'};
   const forms = [sortingAddress(road, Kind.ROAD), sortingAddress(parcel, Kind.PARCEL)].filter(Boolean);
   const named = [buildingName, source].map(squeeze).filter(Boolean);

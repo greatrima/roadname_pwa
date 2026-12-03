@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parse, describe, locate, readTable, configured, isWatermark} from '../dist/special-room.mjs';
+import {parse, describe, locate, readTable, configured, isWatermark, check, checkEntry} from '../dist/special-room.mjs';
 
 // "특수실" tables written the room's way. Invented places only, in the marks of a real 구분표 (as on Android).
 const t53 = `우정동 377*1, 994-6, 8, 9 [가람상가 3차],
@@ -155,4 +155,21 @@ test('special room: the "KOREA POST" printed behind the sheet is left out', () =
     line('KOREA POST', 600, 1320, 900),
   ], 1500);
   assert.equal(tables[60], '초록동 736, 737,\n원포공원 1로71');
+});
+
+test('special room: only real addresses of the region count', async () => {
+  const {parseLocal} = await import('../dist/local-address.mjs');
+  // A made-up district: 별빛3로 has buildings 27 and 48, 초록동 lots 700, 723, 723-2.
+  const data = parseLocal(['# address-lens-local-v1', '# version=1', '# district=우정특별시 통상구',
+    'R\t별빛3로', 'R\t별빛2로', 'L\t초록동',
+    'B\t0\t27\t0\t700', 'B\t0\t48\t0\t723', 'B\t1\t30\t0\t723-2'].join('\n'));
+  const tables = {57: '초록동 674-722, 723*2, 별빛 3로 25-69홀.48, 벌빛5로 3', 58: '별빛2로 30, 초록동 9999, 소, 센트럴숲', 61: '초록동 723*0'};
+  assert.deepEqual(check(tables[57], data), {problems: [], missing: ['벌빛5로 3'], unchecked: []});
+  assert.deepEqual(check(tables[58], data), {problems: [], missing: ['초록동 9999', '소'], unchecked: ['센트럴숲']});
+  assert.equal(checkEntry(parse('소').entries[0], null), 'missing', 'one letter is never a name');
+  assert.deepEqual(locate(tables, null, null, '', '우정연구소', data), {state: 'notMine'}, 'the stray 소 is not used');
+  assert.deepEqual(locate(tables, null, null, '', '센트럴숲 관리실', data), {cell: 58}, 'a name is kept');
+  assert.deepEqual(locate(tables, null, '우정특별시 통상구 초록동 723', '', '', data), {cell: 61});
+  assert.deepEqual(locate(tables, '우정특별시 통상구 별빛3로 27', null, '', '', data), {cell: 57});
+  assert.deepEqual(check(tables[57], null).missing, [], 'no data: nothing is checked');
 });

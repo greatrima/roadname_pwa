@@ -9,7 +9,7 @@ import {AddressMemory, numberedWords} from './address-memory.mjs';
 import {AddressNotes, noteKey} from './address-notes.mjs';
 import {parseLocal, lookupLocal, gunzipText, correctNames, rememberDistrict, autoDistrict, mergeLocal, localEntries, replaceLocalFiles} from './local-address.mjs';
 import {parseRackLabel, describe as describeEntry, describeApartment, apartmentAddresses, apartmentCells, assignApartment, apartmentUnits, spreadUnits, placeApartment, locate, overlaps, piece, filledCount, exportText, importText, configured, cellCount, PRIORITY, cellSignal, staleCell} from './sorting.mjs';
-import {parse as parseSpecial, describe as describeSpecial, locate as locateSpecial, readTable as readSpecialTable} from './special-room.mjs';
+import {check as checkSpecial, locate as locateSpecial, readTable as readSpecialTable} from './special-room.mjs';
 import {visibleRecent, addRecent} from './recent-address.mjs';
 import {regionLine} from './region-label.mjs';
 
@@ -967,10 +967,11 @@ let editingSpecial = null;
 function renderSpecial() {
   const tables = specialState().tables, numbers = Object.keys(tables).map(Number).sort((a, b) => a - b);
   $('specialList').replaceChildren(...numbers.map(number => {
-    const row = document.createElement('button'), problems = parseSpecial(tables[number]).problems;
+    const row = document.createElement('button'), {problems, missing} = checkSpecial(tables[number], localData);
     row.append(Object.assign(document.createElement('b'), {textContent: `${number}구`}),
       Object.assign(document.createElement('span'), {textContent: tables[number]}));
     if (problems.length) row.append(Object.assign(document.createElement('em'), {textContent: `못 읽음: ${problems.join(', ')}`}));
+    if (missing.length) row.append(Object.assign(document.createElement('em'), {textContent: `주소에 없음: ${missing.join(', ')}`}));
     row.onclick = () => { editingSpecial = number; showSettingsPage('specialGu'); };
     return row;
   }));
@@ -985,8 +986,14 @@ function renderSpecialGu() {
   showSpecialProblems();
 }
 function showSpecialProblems() {
-  const problems = parseSpecial($('specialText').value).problems;
-  $('specialProblems').textContent = problems.length ? `못 읽음: ${problems.join(', ')}` : '';
+  // Only real addresses of the region count; names cannot be checked (the region's data has none).
+  const {problems, missing, unchecked} = checkSpecial($('specialText').value, localData);
+  $('specialProblems').textContent = [
+    problems.length && `못 읽음: ${problems.join(', ')}`,
+    missing.length && `주소에 없음: ${missing.join(', ')}`,
+    unchecked.length && `이름 확인 필요: ${unchecked.join(', ')}`,
+    !localData && '지역 자료를 받으면 주소를 확인합니다',
+  ].filter(Boolean).join('\n');
 }
 $('specialText').oninput = showSpecialProblems;
 $('specialAdd').onclick = () => { editingSpecial = null; showSettingsPage('specialGu'); };
@@ -1077,7 +1084,9 @@ async function readSpecialArea(canvas) {
     if (!numbers.length) { message.textContent = '구 번호를 찾지 못했어요'; return; }
     const state = specialState(); Object.assign(state.tables, read); saveSpecial(state);
     // In the order on the sheet, so a misread number ("50" between 60 and the end) stands out.
-    message.textContent = `${numbers.length}개 구를 읽었어요 (${(read.order || numbers).join(', ')}). 틀린 곳은 눌러서 고치세요`;
+    const missing = numbers.reduce((n, k) => n + checkSpecial(read[k], localData).missing.length, 0);
+    message.textContent = `${numbers.length}개 구를 읽었어요 (${(read.order || numbers).join(', ')}). ` +
+      (!localData ? '지역 자료가 없어 주소는 확인하지 않았어요' : missing ? `주소에 없는 ${missing}곳은 빼고 맞춰요. 눌러서 고치세요` : '틀린 곳은 눌러서 고치세요');
     renderSpecial(); settingsValues(); showSorting();
   } catch (error) {
     message.textContent = error?.message === '취소됨' ? '' : `읽지 못했어요: ${error?.message || error}`;
@@ -1375,7 +1384,7 @@ function showSorting(fresh = false) {
   if (!on || !r) { card.className = on ? 'top' : ''; cell.hidden = true; assign.hidden = true; return false; }
   const rack = special ? null : activeRack(state);
   const source = `${sortingSource}\n${$('addressInput').value}\n${$('detailText').textContent}`;
-  const verdict = special ? locateSpecial(specialState().tables, roadForm(r), parcelForm(r), '', source)
+  const verdict = special ? locateSpecial(specialState().tables, roadForm(r), parcelForm(r), '', source, localData)
     : rack ? locate(rack, roadForm(r), parcelForm(r), source) : {state: 'notConfigured'};
   cell.onclick = null;
   let tone;
@@ -1848,7 +1857,7 @@ Promise.resolve(navigator.permissions?.query?.({name: 'camera'})).catch(() => nu
 
 // ---- offline readiness (required files only; Tesseract is cached when first used) ----
 // The service worker's own cache name (sw.js), so files prepared here are the ones it serves.
-const CACHE = 'roadname-assets-v45', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
+const CACHE = 'roadname-assets-v46', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 if ('serviceWorker' in navigator) swReady = navigator.serviceWorker.register('./sw.js').then(() => Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000))])).catch(() => { $('cacheMessage').textContent = '오프라인 준비를 사용할 수 없습니다. 온라인 인식은 가능합니다.'; return null; });
 async function cacheFiles() { const res = await fetch('./cache-list.json'); if (!res.ok) throw new Error('파일 목록을 읽을 수 없습니다.'); return res.json(); }
