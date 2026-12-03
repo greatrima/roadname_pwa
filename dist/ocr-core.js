@@ -66,12 +66,13 @@
   ctx.setTransform(d/det,-b/det,-cc/det,a/det,w/2-(d*cx-cc*cy)/det,h/2-(-b*cx+a*cy)/det);
   ctx.drawImage(source,0,0);return c;
  }
- function decode(tensor,dict){
+ // `allowed` (optional): the dictionary entries that may be read, as for a cell that holds only digits.
+ function decode(tensor,dict,allowed){
   const dims=tensor.dims,n=dims.at(-1),steps=dims.at(-2),v=tensor.data;
   if(n!==dict.length)throw new Error('한국어 모델과 글자 사전의 크기가 일치하지 않습니다.');
   let last=-1,text='',sum=0,count=0;
   for(let t=0;t<steps;t++){
-   let k=0,p=-Infinity;for(let j=0;j<n;j++){const x=v[t*n+j];if(x>p){p=x;k=j}}
+   let k=0,p=-Infinity;for(let j=0;j<n;j++){if(allowed&&j&&!allowed[j])continue;const x=v[t*n+j];if(x>p){p=x;k=j}}
    if(k&&k!==last){text+=dict[k];sum+=p;count++}last=k;
   }
   return {text:text.normalize('NFC'),confidence:count?sum/count:0};

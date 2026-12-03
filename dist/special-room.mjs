@@ -9,6 +9,7 @@
 //   schools, and numbers after a place are its 단지 ("그린빌 14.16" = 그린빌 14단지, 16단지).
 import {Kind} from './address-core.mjs';
 import {sortingAddress} from './sorting.mjs';
+import {jamo, distance} from './address-memory.mjs';
 
 export const SpecialKind = Object.freeze({ROAD: 'ROAD', PARCEL: 'PARCEL', PLACE: 'PLACE'});
 
@@ -47,7 +48,7 @@ export const isWatermark = text => {
 };
 
 function entry(fields) {
-  return {kind: SpecialKind.PARCEL, name: '', from: null, to: null, parity: 'ALL', sub: null, complex: null, text: '', ...fields};
+  return {kind: SpecialKind.PARCEL, name: '', from: null, to: null, parity: 'ALL', sub: null, complex: null, old: false, lot: null, text: '', ...fields};
 }
 
 /** Larger is narrower: a place before any address, a sub number before its main number, a number before a range. */
@@ -72,21 +73,42 @@ export function covers(e, main, sub) {
 export function describe(e) {
   if (e.kind === SpecialKind.PLACE) return e.name + (e.complex != null ? ` ${e.complex}단지` : '');
   if (e.from == null) return e.name;
+  if (e.old) return `${e.name} ${e.from} (옛 지번)`;
   if (e.from === e.to) return `${e.name} ${e.from}${e.sub == null ? '' : e.sub === 0 ? ' (부번 없음)' : `-${e.sub}`}`;
   return `${e.name} ${e.from}~${e.to}${e.parity === 'ODD' ? ' 홀수' : e.parity === 'EVEN' ? ' 짝수' : ''}`;
 }
 
+/**
+ * What the camera tends to misread on the sheet, put right: "홀" as "흘", "짝" as "작", the star as "+" or "x"
+ * ("377+1"), "O" for a zero among digits, "IC" as "1C" ("남안산1C"), "~" as "-" before a road of the family ("-4로"),
+ * a dash between a road and its number ("풍전로-37"), the long dashes for "-", and "동" as "통" before its numbers.
+ */
+export function fixReading(text) {
+  return String(text || '').replace(TILDES, '~').replace(STARS, '*').replace(/[–—−‐‑]/g, '-').replace(/흘/g, '홀')
+    .replace(/([가-힣])통(?=\s*,?\s*\d)/g, '$1동')
+    .replace(/(\d)\s*작/g, '$1짝')
+    .replace(/(\d)\s*[+xX]\s*(?=[\d[])/g, '$1*')
+    .replace(/(?<=\d)[Oo]|[Oo](?=\d)/g, '0')
+    .replace(/([가-힣])\s*1C(?![가-힣A-Za-z0-9])/g, '$1IC')
+    .replace(/(^|[,\s])-\s*(\d*\s*(?:로|길))(?![가-힣])/g, '$1~$2')
+    .replace(/([가-힣])\s*-\s*(\d)/g, '$1 $2');
+}
+
 /** The table cut into pieces, with the room's marks written out first. */
 function pieces(text) {
-  // What the camera tends to misread: "홀" as "흘", a dash between a road and its number ("풍전로-37").
-  let t = String(text || '').replace(TILDES, '~').replace(STARS, '*').replace(BARS, ',').replace(/흘/g, '홀')
-    .replace(/([가-힣])\s*-\s*(\d)/g, '$1 $2');
+  let t = fixReading(text).replace(BARS, ',');
+  // "1002,(838, 839, 842, 845)": the lots that were before a rebuilding, now one with the lot before them.
+  t = t.replace(/(\d)\s*,?\s*\(\s*(\d[\d\s,.]*)\)/g, (_, last, list) => `${last},` + list.split(/[\s,.]+/).filter(Boolean).map(n => `§${n}`).join(','));
+  // "743[0](엔즈타워)": the building on the lot before.
+  t = t.replace(/([\d\]])\s*\(\s*([가-힣A-Za-z][^()]*?)\s*\)/g, (_, last, name) => `${last},@${name.replace(/\s+/g, '')}`);
   t = t.replace(SUB_LIST, (_, main, list) => list.split(/[.,\s]+/).filter(Boolean).map(n => `${main}*${n}`).join(','));
   t = t.replace(MAIN_ONLY, (_, main) => `${main}*0`);
   t = t.replace(BRACKET, (_, inner) => `,${inner},`);
   t = t.replace(SPACED_FAMILY, (_, road) => `~${road.replace(/ /g, '')}`);
   t = t.replace(SPACED_ROAD, (_, head, road) => head + road.replace(/ /g, ''));
   t = t.replace(GLUED_NUMBER, '$1 $2');
+  // "그린빌14.16": a name and its numbers, unless the numbers make a road ("초지1로") or a 동 or 가.
+  t = t.replace(/([가-힣])(\d+)(?![\d]|\s*(?:로|길|번길|동|가)(?![가-힣]))/g, '$1 $2');
   t = t.replace(SPACED_SCHOOL, '$1$2');
   return t.split(SEPARATORS);
 }
@@ -129,6 +151,20 @@ export function parse(text) {
   for (const raw of pieces(text)) {
     const piece = raw.trim().replace(WHITESPACE, ' ');
     if (!piece || piece === '~' || isWatermark(piece)) continue;
+    // A lot from before the rebuilding ("§838"): kept as written, the address data no longer has it.
+    const old = /^§(\d+)$/.exec(piece);
+    if (old) {
+      if (!addressName || addressKind !== SpecialKind.PARCEL) { problems.push(piece.slice(1)); continue; }
+      entries.push(entry({kind: SpecialKind.PARCEL, name: addressName, from: +old[1], to: +old[1], old: true, text: piece.slice(1)}));
+      continue;
+    }
+    // A building named after its lot: a place, real when its lot is.
+    if (piece.startsWith("@") && piece.length > 1) {
+      const name = piece.slice(1), last = entries.at(-1);
+      const lot = last && last.kind !== SpecialKind.PLACE && last.from != null ? {kind: last.kind, name: last.name, number: last.from} : null;
+      entries.push(entry({kind: SpecialKind.PLACE, name, lot, text: name}));
+      continue;
+    }
     // "~4로 32-74짝", "~길": another road of the one before.
     const family = FAMILY.exec(piece);
     if (family) {
@@ -245,7 +281,11 @@ export function namedIn(e, texts) {
  * there and, with numbers, have a building or lot among them; a one-letter "place" is a stray mark, never a name.
  */
 export function checkEntry(e, data) {
-  if (e.kind === SpecialKind.PLACE) return e.name.length < 2 ? 'missing' : 'unchecked';
+  if (e.kind === SpecialKind.PLACE) {
+    if (e.name.length < 2) return 'missing';
+    return e.lot && data ? checkEntry(entry({kind: e.lot.kind, name: e.lot.name, from: e.lot.number, to: e.lot.number}), data) === 'ok' ? 'ok' : 'unchecked' : 'unchecked';
+  }
+  if (e.old) return 'ok';
   if (!data) return 'unchecked';
   const numbers = (e.kind === SpecialKind.ROAD ? data.roadNumbers : data.parcelNumbers)?.get(e.name);
   if (!numbers) return 'missing';
@@ -267,6 +307,63 @@ export function check(text, data) {
     else if (state === 'unchecked' && e.kind === SpecialKind.PLACE) unchecked.push(describe(e));
   }
   return {problems, missing: [...new Set(missing)], unchecked: [...new Set(unchecked)]};
+}
+
+/**
+ * A misread road or 동 name put right by the region's data: a name the data does not have becomes the one name of the
+ * data that looks most like it (one letter part apart, two for long names; the digits in it the same) and has the
+ * numbers written after it. Returns {text, fixes: [[read, put right]]}.
+ */
+export function correctTable(text, data) {
+  if (!data) return {text, fixes: []};
+  const digits = s => s.replace(/\D/g, '');
+  data.specialNames ??= [
+    ...[...data.roadNumbers.keys()].map(name => ({name, kind: SpecialKind.ROAD})),
+    ...[...data.parcelNumbers.keys()].filter(name => !name.includes(' ')).map(name => ({name, kind: SpecialKind.PARCEL})),
+  ].map(n => ({...n, jamo: jamo(n.name), digits: digits(n.name)}));
+  let out = String(text || '');
+  const fixes = [];
+  for (const e of parse(out).entries) {
+    if (e.kind === SpecialKind.PLACE || e.old || checkEntry(e, data) !== 'missing') continue;
+    // Only a name written out in the text ("~4로" names a road that is not).
+    const written = new RegExp([...e.name].map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'));
+    if (!written.test(out) || fixes.some(([read]) => read === e.name)) continue;
+    const typed = jamo(e.name), limit = typed.length >= 6 ? 2 : 1;
+    const hits = data.specialNames.filter(n => n.kind === e.kind && n.digits === digits(e.name))
+      .map(n => ({...n, d: distance(n.jamo, typed, limit)}))
+      .filter(n => n.d <= limit && checkEntry({...e, name: n.name}, data) === 'ok');
+    const best = Math.min(...hits.map(h => h.d)), nearest = hits.filter(h => h.d === best);
+    if (nearest.length !== 1) continue;
+    out = out.replace(written, nearest[0].name);
+    fixes.push([e.name, nearest[0].name]);
+  }
+  return {text: out, fixes};
+}
+
+/** Whether two entries can take the same address (same name, kind and narrowness; numbers, sides and subs meeting). */
+function overlap(a, b) {
+  if (a.kind !== b.kind || a.name !== b.name || specificity(a) !== specificity(b) || width(a) !== width(b)) return false;
+  if (a.kind === SpecialKind.PLACE) return a.complex === b.complex;
+  if (a.from == null || b.from == null) return true;
+  const from = Math.max(a.from, b.from), to = Math.min(a.to, b.to);
+  if (from > to) return false;
+  if (a.sub != null && b.sub != null && a.sub !== b.sub) return false;
+  for (let n = from; n <= to; n++) if (covers({...a, sub: null}, n, null) && covers({...b, sub: null}, n, null)) return true;
+  return false;
+}
+
+/** Addresses written in two 구 alike, so neither is chosen over the other: ["초지동 723-2: 57구, 61구"]. */
+export function overlapsOf(tables, data = null) {
+  const all = Object.entries(tables || {}).flatMap(([number, text]) =>
+    parse(text).entries.filter(e => checkEntry(e, data) !== 'missing').map(e => ({number: +number, e})));
+  const out = new Map();
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const a = all[i], b = all[j];
+    if (a.number === b.number || !overlap(a.e, b.e)) continue;
+    const key = describe(a.e.from != null && b.e.from != null && width(b.e) < width(a.e) ? b.e : a.e);
+    out.set(key, new Set([...(out.get(key) || []), a.number, b.number]));
+  }
+  return [...out].map(([key, numbers]) => `${key}: ${[...numbers].sort((x, y) => x - y).map(n => `${n}구`).join(', ')}`);
 }
 
 /** Tables (by 구 number, as written) with something readable. */
@@ -310,7 +407,7 @@ export const cleanLine = text => String(text || '').trim().replace(/^[|│¦\s]+
 const centerY = line => (line.top + line.bottom) / 2;
 
 /** Lines at the same height joined left to right (the 구분표 has several names on one printed row). */
-function rowsOf(lines) {
+function rowsOf(lines, close = false) {
   const rows = [];
   for (const line of [...lines].sort((a, b) => centerY(a) - centerY(b))) {
     const row = rows.at(-1);
@@ -318,7 +415,13 @@ function rowsOf(lines) {
     if (row && Math.abs(centerY(row[0]) - centerY(line)) < height / 2) row.push(line);
     else rows.push([line]);
   }
-  return rows.map(row => [centerY(row[0]), [...row].sort((a, b) => a.left - b.left).map(l => l.text.trim()).join(', ')]);
+  // `close`: pieces nearly touching are one piece the reader split ("원포공원" "1로71"), the others separate names.
+  const join = row => [...row].sort((a, b) => a.left - b.left).reduce((text, l, i, all) => {
+    if (!i) return l.text.trim();
+    const gap = l.left - all[i - 1].right, height = Math.max(1, l.bottom - l.top);
+    return text + (close && gap < height * 0.9 ? ' ' : ', ') + l.text.trim();
+  }, '');
+  return rows.map(row => [centerY(row[0]), join(row)]);
 }
 
 /**
@@ -366,4 +469,11 @@ export function readTable(lines, imageWidth) {
   // The numbers top to bottom (the keys sort themselves), so a misread one stands out where it was read.
   Object.defineProperty(tables, 'order', {value: numbers});
   return tables;
+}
+
+/** The OCR lines of one 구's cell joined into its table text: rows top to bottom, each left to right. */
+export function rowsText(lines) {
+  const cleaned = lines.map(l => ({...l, text: cleanLine(l.text).split(/,\s*/).filter(part => !isWatermark(part)).join(', ')}))
+    .filter(l => l.text);
+  return rowsOf(cleaned, true).map(([, text]) => text).join('\n');
 }

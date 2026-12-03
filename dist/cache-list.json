@@ -1,8 +1,8 @@
 {
   "required": [
     "./index.html",
-    "./app.js?v=46",
-    "./style.css?v=46",
+    "./app.js?v=47",
+    "./style.css?v=47",
     "./address-core.mjs",
     "./address-convert.mjs",
     "./address-suggest.mjs",
@@ -10,6 +10,7 @@
     "./address-notes.mjs",
     "./sorting.mjs",
     "./special-room.mjs",
+    "./special-sheet.mjs",
     "./local-address.mjs",
     "./recent-address.mjs",
     "./region-label.mjs",

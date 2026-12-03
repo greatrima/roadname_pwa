@@ -8,7 +8,7 @@
   <title>도로명변환기</title>
   <link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./apple-touch-icon.png?v=2">
   <link rel="icon" type="image/png" href="./icon-192.png?v=2">
-  <link rel="stylesheet" href="./style.css?v=46">
+  <link rel="stylesheet" href="./style.css?v=47">
 </head>
 <body>
  <main class="app-shell">
@@ -166,6 +166,11 @@
   <div id="specialStage" class="special-stage"><canvas id="specialCanvas" width="1" height="1"></canvas><div id="specialBox" class="special-box"><span class="grip n" data-edge="n"></span><span class="grip s" data-edge="s"></span><span class="grip w" data-edge="w"></span><span class="grip e" data-edge="e"></span><span class="grip nw" data-edge="nw"></span><span class="grip ne" data-edge="ne"></span><span class="grip sw" data-edge="sw"></span><span class="grip se" data-edge="se"></span></div></div>
   <div class="rack-actions"><button id="specialRetake" class="secondary">다시 찍기</button><button id="specialRead" class="primary">읽기</button></div>
   </div>
+  <div class="settings-page" data-page="specialReview" data-title="읽은 결과" data-back="special" hidden>
+  <p id="specialReviewMessage" class="cache-message" role="status"></p>
+  <div id="specialReviewList" class="special-review"></div>
+  <div class="rack-actions"><button id="specialReviewRetake" class="secondary">다시 찍기</button><button id="specialReviewSave" class="primary">저장</button></div>
+  </div>
   <div class="settings-page" data-page="specialGu" data-title="구" data-back="special" hidden>
   <div class="setting-group"><label for="specialNumber">구 번호</label><input id="specialNumber" type="text" inputmode="numeric" maxlength="3" autocomplete="off"></div>
   <div class="setting-group"><label for="specialText">주소·건물</label><textarea id="specialText" rows="9" spellcheck="false" autocomplete="off"></textarea></div>
@@ -284,5 +289,5 @@
    });
  })();
  </script>
- <script src="./vendor/tesseract.min.js" defer></script><script type="module" src="./app.js?v=46"></script>
+ <script src="./vendor/tesseract.min.js" defer></script><script type="module" src="./app.js?v=47"></script>
 </body></html>

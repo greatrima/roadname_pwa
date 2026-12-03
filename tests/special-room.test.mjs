@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parse, describe, locate, readTable, configured, isWatermark, check, checkEntry} from '../dist/special-room.mjs';
+import {parse, describe, locate, readTable, configured, isWatermark, check, checkEntry, fixReading, correctTable, overlapsOf} from '../dist/special-room.mjs';
 
 // "특수실" tables written the room's way. Invented places only, in the marks of a real 구분표 (as on Android).
 const t53 = `우정동 377*1, 994-6, 8, 9 [가람상가 3차],
@@ -38,7 +38,7 @@ test("special room: the room's marks are read", () => {
     '누리대로 270~462 짝수', '풍전로 37-9', '풍전로 37-10', '풍전로 37-24']);
   has(read(t57), ['초록동 674~722', '초록동 723-2', '초록초', '초록중', '별빛3로 25~69 홀수', '별빛3로 48', '별빛4로 32~74 짝수',
     '신촌로 7~15 홀수', '신촌1길', '신촌6길', '가온길', '가온1길', '가온2길', '가온3길', '초록로 153', '초록로 166~190 짝수']);
-  has(read(t58), ['우정동 1002', '우정동 838', '우정동 845', '센트럴숲', '별님초', '별님중', '초록고', '성광교회', '해든빌 14단지',
+  has(read(t58), ['우정동 1002', '우정동 838 (옛 지번)', '우정동 845 (옛 지번)', '센트럴숲', '별님초', '별님중', '초록고', '성광교회', '해든빌 14단지',
     '해든빌 16단지', '별빛1로 13', '별빛2로 9', '별빛2로 30', '별빛2로 32', '라온로 2~28 짝수', '하늘1로 9~15 홀수']);
   has(read(t60), ['초록동 736', '해든빌 15단지', '해든빌 17단지', '초록동 743 (부번 없음)', '엔즈타워', '원포공원1로 71']);
   has(read(t61), ['초록동 723 (부번 없음)']);
@@ -172,4 +172,31 @@ test('special room: only real addresses of the region count', async () => {
   assert.deepEqual(locate(tables, null, '우정특별시 통상구 초록동 723', '', '', data), {cell: 61});
   assert.deepEqual(locate(tables, '우정특별시 통상구 별빛3로 27', null, '', '', data), {cell: 57});
   assert.deepEqual(check(tables[57], null).missing, [], 'no data: nothing is checked');
+});
+
+test('special room: what the camera misreads on the sheet', () => {
+  assert.equal(fixReading('초지통 674–722, 377+1, 724x0, 726-73O, 270-462작, [남정1C], 별빛 3로 1, -4로 2'),
+    '초지동 674-722, 377*1, 724*0, 726-730, 270-462짝, [남정IC], 별빛 3로 1, ~4로 2');
+  has(read('그린빌14.16, 원포공원 1로71'), ['그린빌 14단지', '그린빌 16단지', '원포공원1로 71']);
+});
+
+test('special room: the lots before a rebuilding, and a building after its lot', async () => {
+  const {parseLocal} = await import('../dist/local-address.mjs');
+  const data = parseLocal(['# address-lens-local-v1', '# version=1', '# district=우정특별시 통상구', 'R\t별빛3로', 'L\t초록동',
+    'B\t0\t27\t0\t1002', 'B\t0\t31\t0\t743'].join('\n'));
+  const tables = {58: '초록동 1002,(838, 839, 842), 별님로 3', 60: '초록동 743[0](해든타워)'};
+  assert.deepEqual(check(tables[58], data), {problems: [], missing: ['별님로 3'], unchecked: []});
+  has(read(tables[58]), ['초록동 1002', '초록동 838 (옛 지번)', '초록동 842 (옛 지번)']);
+  assert.deepEqual(locate(tables, null, '우정특별시 통상구 초록동 839', '', '', data), {cell: 58}, 'the old lot is the room\'s');
+  assert.deepEqual(check(tables[60], data), {problems: [], missing: [], unchecked: []}, 'the building on a real lot is real');
+});
+
+test('special room: a misread name put right by the data, and the same address in two 구', async () => {
+  const {parseLocal} = await import('../dist/local-address.mjs');
+  const data = parseLocal(['# address-lens-local-v1', '# version=1', '# district=우정특별시 통상구', 'R\t별빛3로', 'R\t별빛4로', 'L\t초록동',
+    'B\t0\t27\t0\t700', 'B\t1\t40\t0\t701'].join('\n'));
+  assert.deepEqual(correctTable('벌빛3로 27, 초륵동 700, 별빛9로 5', data),
+    {text: '별빛3로 27, 초록동 700, 별빛9로 5', fixes: [['벌빛3로', '별빛3로'], ['초륵동', '초록동']]});
+  assert.deepEqual(correctTable('벌빛3로 27', null), {text: '벌빛3로 27', fixes: []});
+  assert.deepEqual(overlapsOf({57: '초록동 700, 723*2', 58: '초록동 723*2', 61: '초록동 723*0'}), ['초록동 723-2: 57구, 58구']);
 });

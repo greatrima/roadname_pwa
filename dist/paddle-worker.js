@@ -11,7 +11,8 @@ async function load(){
  const det=await ort.InferenceSession.create('./models/text-det.onnx',opts);
  status('한국어 인식기 준비 중',30);
  const rec=await ort.InferenceSession.create('./models/korean-rec.onnx',opts);
- sessions={dict,det,rec};return performance.now()-start;
+ const digits=new Uint8Array(dict.length);dict.forEach((c,i)=>{if(/^[0-9]$/.test(c))digits[i]=1});
+ sessions={dict,det,rec,digits};return performance.now()-start;
 }
 self.onmessage=async({data})=>{
  try{
@@ -28,13 +29,13 @@ self.onmessage=async({data})=>{
    const crop=OCRCore.cropBox(src,boxes[i],mapW,mapH),rh=48,rw=Math.max(320,Math.min(3200,Math.ceil(rh*crop.width/crop.height/8)*8));
    const tensor=new ort.Tensor('float32',OCRCore.resizeTensor(crop,rw,rh,'rec'),[1,3,rh,rw]);
    const output=await sessions.rec.run({[sessions.rec.inputNames[0]]:tensor});
-   const result=OCRCore.decode(output[sessions.rec.outputNames[0]],sessions.dict);
+   const result=OCRCore.decode(output[sessions.rec.outputNames[0]],sessions.dict,data.digits?sessions.digits:null);
    if(result.text.trim())lines.push({...result,box:boxes[i]});
    tensor.dispose();for(const t of Object.values(output))t.dispose();crop.width=1;crop.height=1;
   }
   src.width=1;src.height=1;
   // Axis-aligned line boxes (detection-map units) let the page group lines spatially like the Android app.
   const aabb=b=>{const c=Math.abs(Math.cos(b.angle)),n=Math.abs(Math.sin(b.angle)),hw=(b.width*c+b.height*n)/2,hh=(b.width*n+b.height*c)/2;return {left:b.cx-hw,top:b.cy-hh,right:b.cx+hw,bottom:b.cy+hh}};
-  postMessage({type:'result',engine:'PaddleOCR',text:lines.map(l=>l.text).join('\n'),confidence:lines.length?lines.reduce((s,l)=>s+l.confidence,0)/lines.length*100:0,lines:lines.map(l=>({text:l.text,confidence:l.confidence,box:aabb(l.box)})),loadMs,inferMs:performance.now()-start,backend:'WASM · CPU'});
+  postMessage({type:'result',engine:'PaddleOCR',mapWidth:mapW,mapHeight:mapH,text:lines.map(l=>l.text).join('\n'),confidence:lines.length?lines.reduce((s,l)=>s+l.confidence,0)/lines.length*100:0,lines:lines.map(l=>({text:l.text,confidence:l.confidence,box:aabb(l.box)})),loadMs,inferMs:performance.now()-start,backend:'WASM · CPU'});
  }catch(error){postMessage({type:'error',message:error?.message||String(error)})}
 };

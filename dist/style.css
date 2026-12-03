@@ -376,6 +376,17 @@ select[multiple]{min-height:48px;height:auto;max-height:180px}
 .special-list span{display:block;font-size:14px;line-height:1.6;color:#3b4656;white-space:pre-line;word-break:keep-all}
 .special-list em,.special-problems{display:block;font-style:normal;font-size:13px;color:#B42318;margin-top:4px;white-space:pre-line}
 #specialText{width:100%;resize:vertical;padding:12px;border:1px solid #cbd3df;border-radius:10px;font-size:15px;line-height:1.6;background:white;color:#17202b}
+.special-list small{font-weight:500;font-size:13px;color:#6b7686;margin-left:6px}
+.special-review{display:flex;flex-direction:column;gap:12px;margin-bottom:12px}
+.special-review section{background:white;border:1px solid #edf0f4;border-radius:12px;padding:12px}
+.special-review header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.special-review header input{width:84px;font-size:17px;font-weight:700}
+.special-review header input.doubt{border-color:#B42318;color:#B42318}
+.special-review header span{font-size:13px;color:#6b7686}
+.special-review header span.changed{color:#b54708}
+.special-review textarea{width:100%;box-sizing:border-box}
+.special-review .special-fixes{display:block;font-size:13px;color:#027a48;margin-top:4px;white-space:pre-line}
+.special-review .special-unsure{display:block;font-size:13px;color:#b54708;margin-top:4px;white-space:pre-line}
 .special-stage{position:relative;user-select:none;-webkit-user-select:none;width:fit-content;margin:0 auto 12px}
 .special-stage canvas{display:block;max-width:100%;max-height:62vh;width:auto;height:auto;border-radius:8px}
 .special-box{position:absolute;border:3px solid #d4347a;box-shadow:0 0 0 9999px rgba(15,23,42,.45);border-radius:4px;pointer-events:none}

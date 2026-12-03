@@ -1,5 +1,5 @@
-const CACHE='roadname-assets-v46';
-const SHELL=['./index.html','./style.css?v=46','./app.js?v=46','./address-core.mjs','./address-convert.mjs','./address-suggest.mjs','./address-memory.mjs','./address-notes.mjs','./sorting.mjs','./special-room.mjs','./local-address.mjs','./recent-address.mjs','./region-label.mjs','./address-dictionary.mjs','./dictionary-worker.mjs','./ocr-core.js','./paddle-worker.js','./manifest.webmanifest','./cache-list.json','./vendor/tesseract.min.js'];
+const CACHE='roadname-assets-v47';
+const SHELL=['./index.html','./style.css?v=47','./app.js?v=47','./address-core.mjs','./address-convert.mjs','./address-suggest.mjs','./address-memory.mjs','./address-notes.mjs','./sorting.mjs','./special-room.mjs','./special-sheet.mjs','./local-address.mjs','./recent-address.mjs','./region-label.mjs','./address-dictionary.mjs','./dictionary-worker.mjs','./ocr-core.js','./paddle-worker.js','./manifest.webmanifest','./cache-list.json','./vendor/tesseract.min.js'];
 const OPTIONAL=['./apple-touch-icon.png','./icon-192.png','./icon-512.png','./jebichan-icon.png','./share-qr.png','./logo-96.png','./logo-256.png','./licenses.txt'];
 const same=(a,b)=>new URL(a,self.location).pathname===b;
 // The beta (/beta/) shares the site's origin and so its Cache Storage: each keeps caches named with its own path and

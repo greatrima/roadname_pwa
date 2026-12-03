@@ -9,7 +9,8 @@ import {AddressMemory, numberedWords} from './address-memory.mjs';
 import {AddressNotes, noteKey} from './address-notes.mjs';
 import {parseLocal, lookupLocal, gunzipText, correctNames, rememberDistrict, autoDistrict, mergeLocal, localEntries, replaceLocalFiles} from './local-address.mjs';
 import {parseRackLabel, describe as describeEntry, describeApartment, apartmentAddresses, apartmentCells, assignApartment, apartmentUnits, spreadUnits, placeApartment, locate, overlaps, piece, filledCount, exportText, importText, configured, cellCount, PRIORITY, cellSignal, staleCell} from './sorting.mjs';
-import {check as checkSpecial, locate as locateSpecial, readTable as readSpecialTable} from './special-room.mjs';
+import {check as checkSpecial, locate as locateSpecial, readTable as readSpecialTable, rowsText as specialRows, fixReading as fixSpecialReading, correctTable as correctSpecialTable, overlapsOf as specialOverlaps} from './special-room.mjs';
+import {grayOf, inkOf, cleanPixels, findTable, cellsOf, inCell, boxOf, lineY, lineX} from './special-sheet.mjs';
 import {visibleRecent, addRecent} from './recent-address.mjs';
 import {regionLine} from './region-label.mjs';
 
@@ -689,7 +690,7 @@ function selectedCanvas() { const c = document.createElement('canvas'); c.width 
 let ocrQueue = Promise.resolve();
 function disposePaddle() { paddle?.terminate(); paddle = null; liveReady = false; if (paddleReject) { paddleReject(new Error('취소됨')); paddleReject = null; } }
 async function disposeTess() { const current = tess; tess = null; if (current) await current.terminate(); }
-function paddleRecognize(canvas, onProgress, maxSide) {
+function paddleRecognize(canvas, onProgress, maxSide, digits = false) {
   const run = () => new Promise((resolve, reject) => {
     if (!window.Worker || !window.OffscreenCanvas) { reject(new Error('이 Safari에서는 PaddleOCR 실행에 필요한 기능이 없습니다. iOS를 업데이트하거나 Tesseract를 선택해주세요.')); return; }
     if (!canvas.width || canvas.width < 2) { reject(new Error('취소됨')); return; }
@@ -699,7 +700,7 @@ function paddleRecognize(canvas, onProgress, maxSide) {
     // A worker that failed to start (offline, missing file) answers nothing again: start a new one next time.
     paddle.onerror = e => { paddleReject = null; reject(new Error(e.message || '한국어 인식기를 실행하지 못했습니다. 페이지를 다시 열어주세요.')); disposePaddle(); };
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-    paddle.postMessage({width: canvas.width, height: canvas.height, pixels: pixels.buffer, maxSide}, [pixels.buffer]);
+    paddle.postMessage({width: canvas.width, height: canvas.height, pixels: pixels.buffer, maxSide, digits}, [pixels.buffer]);
   });
   const task = ocrQueue.then(run, run);
   ocrQueue = task.catch(() => {});
@@ -965,13 +966,18 @@ let editingApartment = null;
 // the 구 numbers down the left side), any 구 corrected, added or removed by hand. ----
 let editingSpecial = null;
 function renderSpecial() {
-  const tables = specialState().tables, numbers = Object.keys(tables).map(Number).sort((a, b) => a - b);
+  const {tables, dates} = specialState(), numbers = Object.keys(tables).map(Number).sort((a, b) => a - b);
+  const overlaps = specialOverlaps(tables, localData);
   $('specialList').replaceChildren(...numbers.map(number => {
     const row = document.createElement('button'), {problems, missing} = checkSpecial(tables[number], localData);
-    row.append(Object.assign(document.createElement('b'), {textContent: `${number}구`}),
+    const title = Object.assign(document.createElement('b'), {textContent: `${number}구`});
+    if (dates[number]) title.append(Object.assign(document.createElement('small'), {textContent: dates[number]}));
+    const twice = overlaps.filter(o => o.includes(` ${number}구`) || o.endsWith(`: ${number}구`));
+    row.append(title,
       Object.assign(document.createElement('span'), {textContent: tables[number]}));
     if (problems.length) row.append(Object.assign(document.createElement('em'), {textContent: `못 읽음: ${problems.join(', ')}`}));
-    if (missing.length) row.append(Object.assign(document.createElement('em'), {textContent: `주소에 없음: ${missing.join(', ')}`}));
+    if (missing.length) row.append(Object.assign(document.createElement('em'), {textContent: `주소 조회 안됨: ${missing.join(', ')}`}));
+    if (twice.length) row.append(Object.assign(document.createElement('em'), {textContent: `겹침: ${twice.join(' / ')}`}));
     row.onclick = () => { editingSpecial = number; showSettingsPage('specialGu'); };
     return row;
   }));
@@ -990,7 +996,7 @@ function showSpecialProblems() {
   const {problems, missing, unchecked} = checkSpecial($('specialText').value, localData);
   $('specialProblems').textContent = [
     problems.length && `못 읽음: ${problems.join(', ')}`,
-    missing.length && `주소에 없음: ${missing.join(', ')}`,
+    missing.length && `주소 조회 안됨: ${missing.join(', ')}`,
     unchecked.length && `이름 확인 필요: ${unchecked.join(', ')}`,
     !localData && '지역 자료를 받으면 주소를 확인합니다',
   ].filter(Boolean).join('\n');
@@ -1000,25 +1006,39 @@ $('specialAdd').onclick = () => { editingSpecial = null; showSettingsPage('speci
 $('saveSpecial').onclick = () => {
   const number = parseInt($('specialNumber').value, 10), text = $('specialText').value.trim();
   if (!(number > 0)) { $('specialNumber').focus(); return; }
-  const state = specialState();
-  if (editingSpecial != null) delete state.tables[editingSpecial];
-  if (text) state.tables[number] = text; else delete state.tables[number];
+  const state = specialState(), date = editingSpecial != null ? state.dates[editingSpecial] : null;
+  if (editingSpecial != null) { delete state.tables[editingSpecial]; delete state.dates[editingSpecial]; }
+  if (text) { state.tables[number] = text; if (date) state.dates[number] = date; } else delete state.tables[number];
   saveSpecial(state); showSorting(); showSettingsPage('special');
 };
 $('deleteSpecial').onclick = () => {
   const state = specialState();
-  delete state.tables[editingSpecial]; saveSpecial(state); showSorting(); showSettingsPage('special');
+  delete state.tables[editingSpecial]; delete state.dates[editingSpecial]; saveSpecial(state); showSorting(); showSettingsPage('special');
 };
 $('specialClear').onclick = () => {
   if (!confirm('구를 모두 지울까요?')) return;
-  const state = specialState(); state.tables = {}; saveSpecial(state); showSorting(); renderSpecial(); settingsValues();
+  const state = specialState(); state.tables = {}; state.dates = {}; saveSpecial(state); showSorting(); renderSpecial(); settingsValues();
 };
 $('specialPhoto').onclick = () => $('specialCapture').click();
 $('specialPick').onclick = () => $('specialUpload').click();
 $('specialCapture').onchange = $('specialUpload').onchange = e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void openSpecialPhoto(file); };
-// The photo first, then the part to read: dragged out on it (the whole photo until then), so a neighbouring sheet
-// or a shelf label at the edge stays out.
+// The photo first, then the part to read: the table found on it is boxed already (the whole photo when none is), and
+// the box's edges can still be dragged, so a neighbouring sheet or a shelf label at the edge stays out.
 let specialImage = null, specialArea = null;
+/** The table's outline on the photo, with its date line below it, or null. */
+function sheetArea(canvas) {
+  const k = Math.min(1, 1200 / Math.max(canvas.width, canvas.height)), small = cutCanvas(canvas, {x: 0, y: 0, w: canvas.width, h: canvas.height}, k);
+  const {width, height} = small, rgba = small.getContext('2d').getImageData(0, 0, width, height).data;
+  const table = findTable(inkOf(grayOf(rgba, width, height), width, height), width, height);
+  if (!table) return null;
+  const first = table.lines[0], last = table.lines.at(-1), margin = width * 0.02;
+  const top = Math.min(lineY(first, table.left), lineY(first, table.right)) - margin;
+  const bottom = Math.max(lineY(last, table.left), lineY(last, table.right)) + height * 0.05;
+  const left = Math.min(lineX(table, table.left, top), lineX(table, table.left, bottom)) - margin;
+  const right = Math.max(table.right + table.rightLean * top, table.right + table.rightLean * bottom) + margin;
+  const x = Math.max(0, left), y = Math.max(0, top);
+  return {x: x / k, y: y / k, w: (Math.min(width, right) - x) / k, h: (Math.min(height, bottom) - y) / k};
+}
 async function openSpecialPhoto(file) {
   const message = $('specialMessage');
   message.textContent = '사진 여는 중…';
@@ -1027,7 +1047,8 @@ async function openSpecialPhoto(file) {
     const factor = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height)), canvas = $('specialCanvas');
     canvas.width = Math.round(bitmap.width * factor); canvas.height = Math.round(bitmap.height * factor);
     canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close?.();
-    specialImage = canvas; specialArea = {x: 0, y: 0, w: canvas.width, h: canvas.height};
+    specialImage = canvas;
+    specialArea = sheetArea(canvas) || {x: 0, y: 0, w: canvas.width, h: canvas.height};
     message.textContent = '';
     showSettingsPage('specialCrop');
     requestAnimationFrame(showSpecialArea);
@@ -1063,35 +1084,159 @@ function showSpecialArea() {
     grip.onpointerup = grip.onpointercancel = () => { edge = null; };
   }
 }
-$('specialRetake').onclick = () => $('specialCapture').click();
+$('specialRetake').onclick = $('specialReviewRetake').onclick = () => $('specialCapture').click();
 $('specialRead').onclick = () => {
   if (!specialImage || !specialArea) return;
-  const {x, y, w, h} = specialArea, crop = document.createElement('canvas');
-  crop.width = Math.round(w); crop.height = Math.round(h);
-  crop.getContext('2d').drawImage(specialImage, x, y, w, h, 0, 0, crop.width, crop.height);
+  const crop = cutCanvas(specialImage, specialArea);
   showSettingsPage('special');
   void readSpecialArea(crop);
 };
-/** The sheet is read at a larger size than a letter (many small lines); the 구 read replace those of the same number. */
+/** Part of a canvas as a canvas of its own, `zoom` times as large; the part is kept inside the canvas. */
+function cutCanvas(source, box, zoom = 1) {
+  const x = Math.max(0, Math.round(box.x)), y = Math.max(0, Math.round(box.y));
+  const w = Math.max(1, Math.min(source.width - x, Math.round(box.w))), h = Math.max(1, Math.min(source.height - y, Math.round(box.h)));
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(w * zoom)); out.height = Math.max(1, Math.round(h * zoom));
+  out.getContext('2d').drawImage(source, x, y, w, h, 0, 0, out.width, out.height);
+  return out;
+}
+/** The lines read on a canvas, in its own pixels ({text, confidence, left, top, right, bottom}). */
+async function specialLines(canvas, onProgress, digits = false) {
+  const result = await paddleRecognize(canvas, onProgress, Math.min(1600, Math.max(canvas.width, canvas.height)), digits);
+  const kx = canvas.width / (result.mapWidth || canvas.width), ky = canvas.height / (result.mapHeight || canvas.height);
+  return (result.lines || []).map(l => ({text: l.text, confidence: l.confidence, left: l.box.left * kx, right: l.box.right * kx, top: l.box.top * ky, bottom: l.box.bottom * ky}));
+}
+/**
+ * The sheet read 구 by 구: the table's lines found first, then each 구's number (digits only) and its text read in a
+ * cut of their own, from a copy without the faint marks behind the sheet. Lines read are kept only where they stand
+ * inside their 구's cell. Returns {cells: [{number, text, unsure}], date} or null when no table is found.
+ */
+async function readSheet(canvas, say) {
+  const {width, height} = canvas, rgba = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+  const ink = inkOf(grayOf(rgba, width, height), width, height), table = findTable(ink, width, height);
+  if (!table) return null;
+  const clean = document.createElement('canvas'); clean.width = width; clean.height = height;
+  clean.getContext('2d').putImageData(new ImageData(cleanPixels(rgba, ink), width, height), 0, 0);
+  const cells = cellsOf(table), out = [];
+  for (const [i, cell] of cells.entries()) {
+    const middle = (lineY(cell.top, table.left) + lineY(cell.bottom, table.left)) / 2;
+    const columnX = lineX(table, table.column, middle), rightX = Math.min(width, table.right + table.rightLean * middle + width * 0.02);
+    say(`${i + 1}/${cells.length}구 읽는 중`);
+    const numberBox = boxOf(cell, lineX(table, table.left, middle) + 3, columnX - 3, -3);
+    const digits = (await specialLines(cutCanvas(clean, numberBox, 2), null, true)).map(l => l.text).join('').replace(/\D/g, '');
+    const textBox = boxOf(cell, columnX + 3, rightX, 4), cut = cutCanvas(clean, textBox);
+    const lines = (await specialLines(cut, null)).map(l => ({...l, left: l.left + textBox.x, right: l.right + textBox.x, top: l.top + textBox.y, bottom: l.bottom + textBox.y}))
+      .filter(l => inCell(cell, (l.left + l.right) / 2, (l.top + l.bottom) / 2));
+    out.push({number: digits ? +digits.slice(0, 3) : null, text: specialRows(lines, width), unsure: lines.filter(l => l.confidence < 0.8).map(l => l.text.trim())});
+  }
+  // The date line under the table (특수발착실/이름/2026-12-03): the day the sheet was printed.
+  let date = '';
+  const last = table.lines.at(-1), below = Math.max(lineY(last, table.left), lineY(last, table.right)) + 3;
+  if (height - below > 12) {
+    const footer = await specialLines(cutCanvas(clean, {x: 0, y: below, w: width, h: Math.min(height - below, height * 0.08)}), null);
+    const m = /(\d{4})\s*[-.]\s*(\d{1,2})\s*[-.]\s*(\d{1,2})/.exec(footer.map(l => l.text).join(' '));
+    if (m) date = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  }
+  // A strip between a double line and the paper's edge is no 구.
+  return {cells: out.filter(c => c.number || c.text.trim()), date};
+}
+/** A photo read: shown first for checking, saved only from there. */
+let specialReview = null;
 async function readSpecialArea(canvas) {
   const message = $('specialMessage');
   message.textContent = '읽는 중…';
   try {
-    const result = await paddleRecognize(canvas, data => { message.textContent = data.text; }, 1600);
-    const lines = (result.lines || []).map(l => ({text: l.text, ...l.box}));
-    const read = readSpecialTable(lines, Math.max(1, ...lines.map(l => l.right)));
-    const numbers = Object.keys(read);
-    if (!numbers.length) { message.textContent = '구 번호를 찾지 못했어요'; return; }
-    const state = specialState(); Object.assign(state.tables, read); saveSpecial(state);
-    // In the order on the sheet, so a misread number ("50" between 60 and the end) stands out.
-    const missing = numbers.reduce((n, k) => n + checkSpecial(read[k], localData).missing.length, 0);
-    message.textContent = `${numbers.length}개 구를 읽었어요 (${(read.order || numbers).join(', ')}). ` +
-      (!localData ? '지역 자료가 없어 주소는 확인하지 않았어요' : missing ? `주소에 없는 ${missing}곳은 빼고 맞춰요. 눌러서 고치세요` : '틀린 곳은 눌러서 고치세요');
-    renderSpecial(); settingsValues(); showSorting();
+    const say = text => { message.textContent = text; };
+    let sheet = await readSheet(canvas, say), lined = true;
+    if (!sheet) {
+      // No ruled table found (blurred, cut off): the old way, by where the text stands.
+      lined = false;
+      const lines = await specialLines(canvas, data => say(data.text));
+      const read = readSpecialTable(lines, canvas.width);
+      sheet = {cells: (read.order || Object.keys(read).map(Number)).map(number => ({number, text: read[number], unsure: []})), date: ''};
+    }
+    if (!sheet.cells.length) { message.textContent = '구를 찾지 못했어요. 표가 다 나오게 다시 찍어 주세요'; return; }
+    specialReview = {date: sheet.date, lined, items: sheet.cells.map(c => {
+      const fixed = correctSpecialTable(fixSpecialReading(c.text), localData);
+      return {number: c.number, text: fixed.text, fixes: fixed.fixes, unsure: c.unsure};
+    })};
+    message.textContent = '';
+    showSettingsPage('specialReview');
   } catch (error) {
     message.textContent = error?.message === '취소됨' ? '' : `읽지 못했어요: ${error?.message || error}`;
   }
 }
+/** A number is doubtful when missing, given twice, or out of the sheet's order (numbers grow down the sheet). */
+function reviewDoubts(items) {
+  const numbers = items.map(i => i.number);
+  return numbers.map((n, i) => !(n > 0) || numbers.indexOf(n) !== i || numbers.lastIndexOf(n) !== i ||
+    (i > 0 && numbers[i - 1] > 0 && n <= numbers[i - 1]) || (i + 1 < numbers.length && numbers[i + 1] > 0 && n >= numbers[i + 1]));
+}
+function renderSpecialReview() {
+  if (!specialReview) { showSettingsPage('special'); return; }
+  const {tables} = specialState(), items = specialReview.items;
+  $('specialReviewMessage').textContent = [
+    `${items.length}개 구${specialReview.date ? ` · ${specialReview.date}` : ''}`,
+    !specialReview.lined && '표 선을 못 찾아 글 위치로 나눴어요',
+    !localData && '지역 자료가 없어 주소는 확인하지 않았어요',
+  ].filter(Boolean).join('\n');
+  const issues = [];
+  const refresh = () => {
+    const doubts = reviewDoubts(items);
+    const merged = {...tables};
+    for (const item of items) if (item.number > 0 && item.text.trim()) merged[item.number] = item.text;
+    const overlaps = specialOverlaps(merged, localData);
+    items.forEach((item, i) => {
+      const {input, status, box, fixes, unsure} = issues[i];
+      input.classList.toggle('doubt', doubts[i]);
+      const before = item.number > 0 ? tables[item.number] : undefined;
+      status.textContent = !(item.number > 0) ? '번호 없음' : before == null ? '새 구' : before.trim() === item.text.trim() ? '그대로' : '바뀜';
+      status.className = before != null && before.trim() !== item.text.trim() ? 'changed' : '';
+      const {problems, missing, unchecked} = checkSpecial(item.text, localData);
+      box.textContent = [
+        doubts[i] && '번호 확인',
+        problems.length && `못 읽음: ${problems.join(', ')}`,
+        missing.length && `주소 조회 안됨: ${missing.join(', ')}`,
+        overlaps.filter(o => o.includes(` ${item.number}구`)).map(o => `겹침: ${o}`).join('\n'),
+      ].filter(Boolean).join('\n');
+      fixes.textContent = item.fixes.length ? `고침: ${item.fixes.map(([a, b]) => `${a} → ${b}`).join(', ')}` : '';
+      unsure.textContent = [item.unsure.length && `흐림: ${item.unsure.join(', ')}`, unchecked.length && `이름 확인 필요: ${unchecked.join(', ')}`].filter(Boolean).join('\n');
+    });
+  };
+  $('specialReviewList').replaceChildren(...items.map((item, i) => {
+    const section = document.createElement('section'), header = document.createElement('header');
+    const input = Object.assign(document.createElement('input'), {type: 'text', inputMode: 'numeric', maxLength: 3, value: item.number ?? '', autocomplete: 'off'});
+    input.setAttribute('aria-label', '구 번호');
+    const status = document.createElement('span');
+    header.append(input, Object.assign(document.createElement('b'), {textContent: '구'}), status);
+    const area = Object.assign(document.createElement('textarea'), {rows: Math.min(10, Math.max(3, item.text.split('\n').length + 1)), value: item.text, spellcheck: false});
+    area.setAttribute('aria-label', `${i + 1}번째 구 주소·건물`);
+    const box = Object.assign(document.createElement('p'), {className: 'special-problems'});
+    const fixes = Object.assign(document.createElement('p'), {className: 'special-fixes'});
+    const unsure = Object.assign(document.createElement('p'), {className: 'special-unsure'});
+    input.oninput = () => { item.number = parseInt(input.value, 10) || null; refresh(); };
+    area.oninput = () => { item.text = area.value; refresh(); };
+    issues.push({input, status, box, fixes, unsure});
+    section.append(header, area, box, fixes, unsure);
+    return section;
+  }));
+  refresh();
+}
+$('specialReviewSave').onclick = () => {
+  const items = specialReview?.items || [];
+  const missing = items.findIndex(i => !(i.number > 0) && i.text.trim());
+  if (missing >= 0) { $('specialReviewList').children[missing]?.querySelector('input')?.focus(); return; }
+  const state = specialState();
+  for (const item of items) {
+    if (!item.text.trim()) continue;
+    state.tables[item.number] = item.text.trim();
+    if (specialReview.date) state.dates[item.number] = specialReview.date;
+  }
+  saveSpecial(state);
+  $('specialMessage').textContent = `${items.filter(i => i.text.trim()).length}개 구를 저장했어요`;
+  specialReview = null;
+  showSorting(); showSettingsPage('special');
+};
 function renderApartments() {
   const rack = activeRack();
   $('apartmentList').replaceChildren(...(rack?.apartments || []).map((a, i) => {
@@ -1192,6 +1337,7 @@ function showSettingsPage(name) {
   if (settingsPage === 'special') renderSpecial();
   if (settingsPage === 'specialGu') renderSpecialGu();
   if (settingsPage === 'specialCrop') requestAnimationFrame(showSpecialArea);
+  if (settingsPage === 'specialReview') renderSpecialReview();
   settingsValues();
   $('settingsDialog').scrollTop = scroll;
 }
@@ -1320,8 +1466,8 @@ const sortingOn = () => sortingState().enabled || specialOn();
 function specialState() {
   try {
     const s = JSON.parse(store.get(KEYS.special) || '{}');
-    return {enabled: !!s.enabled, tables: s.tables && typeof s.tables === 'object' ? s.tables : {}};
-  } catch { return {enabled: false, tables: {}}; }
+    return {enabled: !!s.enabled, tables: s.tables && typeof s.tables === 'object' ? s.tables : {}, dates: s.dates && typeof s.dates === 'object' ? s.dates : {}};
+  } catch { return {enabled: false, tables: {}, dates: {}}; }
 }
 const saveSpecial = state => store.set(KEYS.special, JSON.stringify(state));
 const specialOn = () => specialState().enabled;
@@ -1857,7 +2003,7 @@ Promise.resolve(navigator.permissions?.query?.({name: 'camera'})).catch(() => nu
 
 // ---- offline readiness (required files only; Tesseract is cached when first used) ----
 // The service worker's own cache name (sw.js), so files prepared here are the ones it serves.
-const CACHE = 'roadname-assets-v46', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
+const CACHE = 'roadname-assets-v47', CACHE_NAME = `${CACHE}@${new URL('./', location.href).pathname}`; let swReady = null, cacheReady = false, updateReady = false;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 if ('serviceWorker' in navigator) swReady = navigator.serviceWorker.register('./sw.js').then(() => Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000))])).catch(() => { $('cacheMessage').textContent = '오프라인 준비를 사용할 수 없습니다. 온라인 인식은 가능합니다.'; return null; });
 async function cacheFiles() { const res = await fetch('./cache-list.json'); if (!res.ok) throw new Error('파일 목록을 읽을 수 없습니다.'); return res.json(); }
