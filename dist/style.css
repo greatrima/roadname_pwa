@@ -401,3 +401,19 @@ select[multiple]{min-height:48px;height:auto;max-height:180px}
 .special-box .nw,.special-box .ne,.special-box .sw,.special-box .se{width:44px;height:44px}
 .special-box .nw{left:-22px;top:-22px}.special-box .ne{right:-22px;top:-22px}.special-box .sw{left:-22px;bottom:-22px}.special-box .se{right:-22px;bottom:-22px}
 .special-box .nw::after,.special-box .ne::after,.special-box .sw::after,.special-box .se::after{width:18px;height:18px;border-radius:50%}
+.sorting-cell .cell-why{display:block;margin-top:6px;font-size:14px;line-height:1.4;font-weight:600;color:#3b4656;word-break:keep-all}
+.special-found{display:flex;flex-direction:column;gap:4px;margin:4px 0 8px;font-size:15px;font-weight:600;color:#23407A}
+.special-found:empty{display:none}
+.special-found p{margin:0}
+.special-learned #specialLearned>div{display:flex;align-items:center;gap:8px;padding:8px 14px;font-size:15px}
+.special-learned #specialLearned span{flex:1}
+.special-learned #specialLearned button{width:auto;padding:6px 10px;color:#B42318}
+.keep-buttons{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.keep-buttons:empty{display:none}
+.keep-buttons button{width:auto;padding:6px 10px;font-size:13px;border-radius:8px;border:1px solid #cbd3df;background:white;color:#23407A}
+.learn-cells{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:8px;margin-top:10px}
+.learn-cells button{padding:14px 0;font-size:18px;font-weight:800;border-radius:10px;border:1px solid #cbd3df;background:white;color:#23407A}
+.learn-cells button.chosen{border:2px solid #23407A;background:#E8EEF8}
+#specialLearnText{width:100%;box-sizing:border-box;font-size:17px}
+.special-glare{display:block;font-size:13px;color:#b54708;margin:6px 0;text-align:center}
+.special-stage .glare-layer{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;border-radius:8px}

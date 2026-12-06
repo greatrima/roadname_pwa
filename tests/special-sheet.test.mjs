@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inkOf, findTable, cellsOf, inCell, lineY} from '../dist/special-sheet.mjs';
+import {inkOf, glareOf, glareShare, mergeSheets, findTable, cellsOf, inCell, lineY} from '../dist/special-sheet.mjs';
 
 /**
  * A made-up 구분표 photo: white paper, a double outer edge, the number column, three 구 (lines across the number
@@ -44,4 +44,25 @@ test('special sheet: no ruled table, nothing found', () => {
   const width = 300, height = 300, gray = new Uint8Array(width * height).fill(235);
   for (let y = 50; y < 250; y += 20) for (let x = 40; x < 260; x += 2) gray[y * width + x] = 30;
   assert.equal(findTable(inkOf(gray, width, height), width, height), null);
+});
+
+test('special sheet: light reflected off the acrylic', () => {
+  const {width, height, gray} = sheet(0);
+  // A blown-out patch over the line at 300, from inside the number column to the text.
+  for (let y = 270; y < 340; y++) for (let x = 62; x < 220; x++) gray[y * width + x] = 255;
+  const glare = glareOf(gray, width, height), ink = inkOf(gray, width, height);
+  assert.ok(glare[300 * width + 150] && !glare[600 * width + 300], 'the patch is glare, the paper is not');
+  assert.ok(glareShare(glare, width, height, {x: 62, y: 270, w: 158, h: 70}) > 0.9);
+  assert.equal(cellsOf(findTable(ink, width, height)).length, 2, 'without the glare the broken line is lost');
+  assert.equal(cellsOf(findTable(ink, width, height, glare)).length, 3, 'with it, the line goes on under the glare');
+  // Faint letters on washed-out paper are still ink.
+  const w = 100, h = 100, washed = new Uint8Array(w * h).fill(250);
+  for (let y = 45; y < 55; y++) for (let x = 20; x < 80; x += 4) washed[y * w + x] = 226;
+  assert.equal(inkOf(washed, w, h)[50 * w + 40], 1);
+});
+
+test('special sheet: two photos, each 구 from the one less washed out', () => {
+  const a = {date: '2026-12-01', cells: [{number: 53, text: '남정IC', unsure: [], glare: 0}, {number: 58, text: '별', unsure: ['별'], glare: 0.4}]};
+  const b = {date: '2026-12-01', cells: [{number: 58, text: '별빛3로 2-28짝', unsure: [], glare: 0}, {number: 53, text: '남', unsure: [], glare: 0.5}, {number: 61, text: '별님로 5', unsure: [], glare: 0}]};
+  assert.deepEqual(mergeSheets(a, b).cells.map(c => c.text), ['남정IC', '별빛3로 2-28짝', '별님로 5']);
 });

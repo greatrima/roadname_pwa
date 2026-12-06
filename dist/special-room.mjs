@@ -48,7 +48,7 @@ export const isWatermark = text => {
 };
 
 function entry(fields) {
-  return {kind: SpecialKind.PARCEL, name: '', from: null, to: null, parity: 'ALL', sub: null, complex: null, old: false, lot: null, text: '', ...fields};
+  return {kind: SpecialKind.PARCEL, name: '', from: null, to: null, parity: 'ALL', sub: null, complex: null, units: null, old: false, lot: null, text: '', ...fields};
 }
 
 /** Larger is narrower: a place before any address, a sub number before its main number, a number before a range. */
@@ -71,7 +71,7 @@ export function covers(e, main, sub) {
 
 /** As shown under a 구 in 구수 편집: "광덕3로 25~69 홀수", "원곡동 377-1", "그린빌 14단지". */
 export function describe(e) {
-  if (e.kind === SpecialKind.PLACE) return e.name + (e.complex != null ? ` ${e.complex}단지` : '');
+  if (e.kind === SpecialKind.PLACE) return e.name + (e.complex != null ? ` ${e.complex}단지` : '') + (e.units ? ` ${e.units[0]}~${e.units[1]}동` : '');
   if (e.from == null) return e.name;
   if (e.old) return `${e.name} ${e.from} (옛 지번)`;
   if (e.from === e.to) return `${e.name} ${e.from}${e.sub == null ? '' : e.sub === 0 ? ' (부번 없음)' : `-${e.sub}`}`;
@@ -209,6 +209,20 @@ export function parse(text) {
       entries.push(entry({kind: SpecialKind.PLACE, name: school + piece, text: piece}));
       continue;
     }
+    // "그린빌 16단지 1601~1615동": the 단지 and the 동 numbers its letters carry; "그린빌 16단지": the 단지.
+    const complexUnits = /^([가-힣A-Za-z][가-힣A-Za-z0-9]*?)\s*(\d+)\s*단지(?:\s*(\d+)\s*[~-]\s*(\d+)\s*동)?$/.exec(piece);
+    if (complexUnits) {
+      const units = complexUnits[3] != null ? [+complexUnits[3], +complexUnits[4]] : null;
+      entries.push(entry({kind: SpecialKind.PLACE, name: complexUnits[1], complex: +complexUnits[2], units, text: piece}));
+      lastName = complexUnits[1]; lastKind = SpecialKind.PLACE; school = '';
+      continue;
+    }
+    // "1601~1615동" after a 단지: the 동 numbers of that 단지.
+    const unitRange = /^(\d+)\s*[~-]\s*(\d+)\s*동$/.exec(piece), lastEntry = entries.at(-1);
+    if (unitRange && lastEntry?.kind === SpecialKind.PLACE && lastEntry.complex != null) {
+      lastEntry.units = [+unitRange[1], +unitRange[2]];
+      continue;
+    }
     const addressMatch = ADDRESS_PIECE.exec(piece);
     if (addressMatch) {
       const name = squeeze(addressMatch[1]);
@@ -258,32 +272,25 @@ export function parse(text) {
   return {entries: unique, problems};
 }
 
-export function matches(e, address) {
-  const kind = address.kind === Kind.ROAD ? SpecialKind.ROAD : SpecialKind.PARCEL;
-  if (e.kind !== kind || e.name !== address.name || address.mountain) return false;
-  return covers(e, address.main, address.sub);
-}
-
-/** A place named in the building's name or on the mail: "초지초" as 초지초등학교 too, "그린빌" 14단지 with its 단지. */
-export function namedIn(e, texts) {
-  const forms = [e.name];
-  const last = e.name.at(-1), stem = e.name.slice(0, -1);
-  if (last === '초') forms.push(`${stem}초등학교`);
-  if (last === '중') forms.push(`${stem}중학교`);
-  if (last === '고') forms.push(`${stem}고등학교`);
-  const complex = e.complex != null ? `${e.complex}단지` : null;
-  return texts.some(text => forms.some(f => text.includes(f)) && (!complex || text.includes(complex)));
+/** The region's building names as nameKey has them, once per data. */
+function placeKeys(data) {
+  data.specialPlaceKeys ??= [...new Set((data.names || []).map(nameKey).filter(k => k.length >= 2))];
+  return data.specialPlaceKeys;
 }
 
 /**
  * Whether an entry is a real address of the region's data (local-address.mjs parseLocal): 'ok', 'missing', or
- * 'unchecked' when it cannot be told (no data, or a place: the data carries no building names). A road or 동 must be
+ * 'unchecked' when it cannot be told (no data; a place no building of the data is named after). A road or 동 must be
  * there and, with numbers, have a building or lot among them; a one-letter "place" is a stray mark, never a name.
+ * `kept`: entries (as describe writes them) the user keeps although the data does not have them (a road since renamed).
  */
-export function checkEntry(e, data) {
+export function checkEntry(e, data, kept = null) {
+  if (kept?.has?.(describe(e)) || kept?.has?.(e.name)) return 'ok';
   if (e.kind === SpecialKind.PLACE) {
     if (e.name.length < 2) return 'missing';
-    return e.lot && data ? checkEntry(entry({kind: e.lot.kind, name: e.lot.name, from: e.lot.number, to: e.lot.number}), data) === 'ok' ? 'ok' : 'unchecked' : 'unchecked';
+    if (e.lot && data && checkEntry(entry({kind: e.lot.kind, name: e.lot.name, from: e.lot.number, to: e.lot.number}), data) === 'ok') return 'ok';
+    if (data && placeForms(e).some(form => placeKeys(data).some(k => k.includes(form)))) return 'ok';
+    return 'unchecked';
   }
   if (e.old) return 'ok';
   if (!data) return 'unchecked';
@@ -298,11 +305,11 @@ export function checkEntry(e, data) {
 }
 
 /** One 구's table checked against the region's data: what is not read, not there, and could not be checked. */
-export function check(text, data) {
+export function check(text, data, kept = null) {
   const {entries, problems} = parse(text);
   const missing = [], unchecked = [];
   for (const e of entries) {
-    const state = checkEntry(e, data);
+    const state = checkEntry(e, data, kept);
     if (state === 'missing') missing.push(describe(e));
     else if (state === 'unchecked' && e.kind === SpecialKind.PLACE) unchecked.push(describe(e));
   }
@@ -343,7 +350,7 @@ export function correctTable(text, data) {
 /** Whether two entries can take the same address (same name, kind and narrowness; numbers, sides and subs meeting). */
 function overlap(a, b) {
   if (a.kind !== b.kind || a.name !== b.name || specificity(a) !== specificity(b) || width(a) !== width(b)) return false;
-  if (a.kind === SpecialKind.PLACE) return a.complex === b.complex;
+  if (a.kind === SpecialKind.PLACE) return a.complex === b.complex && JSON.stringify(a.units) === JSON.stringify(b.units);
   if (a.from == null || b.from == null) return true;
   const from = Math.max(a.from, b.from), to = Math.min(a.to, b.to);
   if (from > to) return false;
@@ -353,9 +360,9 @@ function overlap(a, b) {
 }
 
 /** Addresses written in two 구 alike, so neither is chosen over the other: ["초지동 723-2: 57구, 61구"]. */
-export function overlapsOf(tables, data = null) {
+export function overlapsOf(tables, data = null, kept = null) {
   const all = Object.entries(tables || {}).flatMap(([number, text]) =>
-    parse(text).entries.filter(e => checkEntry(e, data) !== 'missing').map(e => ({number: +number, e})));
+    parse(text).entries.filter(e => checkEntry(e, data, kept) !== 'missing').map(e => ({number: +number, e})));
   const out = new Map();
   for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
     const a = all[i], b = all[j];
@@ -369,29 +376,198 @@ export function overlapsOf(tables, data = null) {
 /** Tables (by 구 number, as written) with something readable. */
 export const configured = tables => Object.values(tables || {}).some(text => parse(text).entries.length > 0);
 
+export function matches(e, address) {
+  const kind = address.kind === Kind.ROAD ? SpecialKind.ROAD : SpecialKind.PARCEL;
+  if (e.kind !== kind || e.name !== address.name || address.mountain) return false;
+  return covers(e, address.main, address.sub);
+}
+
+/** A name as compared: no spaces, brackets, dots or company marks ("(주)대우 테크노피아" → "대우테크노피아"). */
+export const nameKey = text => String(text || '').replace(/\(주\)|㈜|주식회사|\(유\)|유한회사|\(재\)|재단법인|\(사\)|사단법인/g, '')
+  .replace(/[\s()[\]{}<>.,·'"`~!@#$%^&*_=+|\\/:;?-]/g, '');
+
+/** The ways a place is written on mail: "초지초" also as 초지초등학교, "초지고" as 초지고등학교. */
+function placeForms(e) {
+  const forms = [nameKey(e.name)];
+  const last = e.name.at(-1), stem = nameKey(e.name.slice(0, -1));
+  if (last === '초') forms.push(`${stem}초등학교`);
+  if (last === '중') forms.push(`${stem}중학교`);
+  if (last === '고') forms.push(`${stem}고등학교`);
+  return forms.filter(Boolean);
+}
+
+/**
+ * Whether `name` is in `text` (both as nameKey has them): exactly, or for names of four letters or more with one
+ * letter part misread (two from seven letters), as the camera reads "트리풀렉스" for 트리플렉스. Returns 'exact', 'near'
+ * or ''.
+ */
+export function nameIn(name, text) {
+  if (!name || !text) return '';
+  if (text.includes(name)) return 'exact';
+  const letters = [...name];
+  if (letters.length < 4) return '';
+  const want = jamo(name), limit = letters.length >= 7 ? 2 : 1, parts = [...text].map(c => jamo(c));
+  for (let len = letters.length - 1; len <= letters.length + 1; len++) {
+    for (let i = 0; i + len <= parts.length; i++) {
+      if (distance(parts.slice(i, i + len).join(''), want, limit) <= limit) return 'near';
+    }
+  }
+  return '';
+}
+
+/** A place named in the building's name or on the mail: 'exact', 'near' or ''. A 단지 must be named with it. */
+export function namedIn(e, texts) {
+  const complex = e.complex != null ? `${e.complex}단지` : null;
+  let found = '';
+  for (const text of texts) {
+    if (complex && !text.includes(complex)) continue;
+    for (const form of placeForms(e)) {
+      const how = nameIn(form, text);
+      if (how === 'exact') return 'exact';
+      if (how) found = 'near';
+    }
+  }
+  return found;
+}
+
+/**
+ * The lines of the mail that are the recipient's: a sender's part (after "보내는 사람", "발신"…, up to three lines, or
+ * up to "받는 사람") is left out, so a place in the sender's address does not choose the 구.
+ */
+export function recipientLines(text) {
+  const out = [];
+  let sender = 0;
+  for (const line of String(text || '').split(/\n+/).map(l => l.trim()).filter(Boolean)) {
+    if (/받는|수신|수취|\bTo\b/i.test(line)) { sender = 0; out.push(line.replace(/^.*?(받는\s*(?:분|사람|곳)?|수신(?:인|처)?|수취인|\bTo\b)\s*[:：]?/i, '').trim()); continue; }
+    if (/보내는|발신|발송|\bFrom\b/i.test(line)) { sender = 3; continue; }
+    if (sender > 0) { sender--; continue; }
+    out.push(line);
+  }
+  return out;
+}
+
+/** Addresses written in the lines (each line's first road address and 지번), as the sorting rules read them. */
+function addressesIn(lines) {
+  const out = [];
+  for (const line of lines) for (const kind of [Kind.ROAD, Kind.PARCEL]) {
+    const form = sortingAddress(line, kind);
+    if (form) out.push(form);
+  }
+  return out;
+}
+
+/**
+ * Apartment 동 numbers on the mail: "1601동 1101호", "1601동", or "초지동 1601-1101" where the 지번 does not exist (a
+ * 동-호 written as if it were one: 1601동 1101호).
+ */
+export function unitsIn(lines, forms, data = null) {
+  const units = new Set();
+  for (const line of lines) {
+    for (const m of line.matchAll(/(?<![\d가-힣])(\d{3,4})\s*동(?![가-힣])/g)) units.add(+m[1]);
+  }
+  for (const f of forms) {
+    if (f.kind !== Kind.PARCEL || f.sub == null || f.main < 100 || f.sub < 101) continue;
+    const lots = data?.parcelNumbers?.get(f.name);
+    const real = lots ? lots.has(String(f.main)) || lots.has(`${f.main}-${f.sub}`) : f.main < 1000;
+    if (!real) units.add(f.main);
+  }
+  return [...units];
+}
+
+/** "초지동 1601" read off a form, for telling why no 구 was found. */
+const formText = f => `${f.name} ${f.main}${f.sub != null ? `-${f.sub}` : ''}`;
+
+/**
+ * The 구 for a letter, from everything read on it: `input` = {roads, parcels (address texts in either form: the
+ * converted ones and those read straight off the mail), texts (what was read or typed; only the recipient's lines
+ * count), buildingName}. `learned` ({text, cell}: written like a table row) are the user's own corrections and come
+ * before any table; `kept` the table entries kept although the region's data does not have them.
+ * Returns {cell, by, others: [{cell, by}]} (by: the entry that chose it) or {state: 'notConfigured' | 'notMine',
+ * reason} (reason: what was read that no table has, "초지동 1601: 번지 없음").
+ */
+export function judge(tables, input = {}, {data = null, kept = null, learned = []} = {}) {
+  const parsed = Object.entries(tables || {})
+    .map(([number, text]) => [+number, parse(text).entries.filter(e => checkEntry(e, data, kept) !== 'missing')]);
+  if (!parsed.some(([, entries]) => entries.length) && !learned.length) return {state: 'notConfigured'};
+  const lines = (input.texts || []).flatMap(recipientLines);
+  const seen = new Set();
+  const forms = [
+    ...(input.roads || []).map(r => sortingAddress(r, Kind.ROAD)),
+    ...(input.parcels || []).map(p => sortingAddress(p, Kind.PARCEL)),
+    ...addressesIn(lines),
+  ].filter(f => f && !seen.has(JSON.stringify(f)) && seen.add(JSON.stringify(f)));
+  const named = [input.buildingName, ...lines].map(nameKey).filter(Boolean);
+  const units = unitsIn(lines, forms, data);
+  const hits = [];
+  const consider = (number, e, score) => hits.push({number, e, score});
+  const weigh = (number, e, bonus) => {
+    if (e.kind !== SpecialKind.PLACE) {
+      if (forms.some(form => matches(e, form))) consider(number, e, specificity(e) + bonus);
+      return;
+    }
+    const how = namedIn(e, named);
+    if (how) consider(number, e, specificity(e) + bonus - (how === 'near' ? 0.5 : 0));
+    else if (e.units && units.some(u => u >= e.units[0] && u <= e.units[1])) consider(number, e, 7 + bonus);
+  };
+  for (const l of learned) for (const e of parse(l.text).entries) weigh(+l.cell, e, 10);
+  for (const [number, entries] of parsed) for (const e of entries) weigh(number, e, 0);
+  // "초지동 1601-1101" with no name: the 단지 whose 동 numbers start with 16 ("그린빌 16" = 1601동…), when one table
+  // place has that 단지 number.
+  if (!hits.length && units.length) {
+    const complexes = new Set(units.filter(u => u >= 1000).map(u => Math.floor(u / 100)));
+    const byComplex = parsed.flatMap(([number, entries]) => entries
+      .filter(e => e.kind === SpecialKind.PLACE && e.complex != null && complexes.has(e.complex) && !e.units).map(e => ({number, e})));
+    const names = new Set(byComplex.map(h => `${h.e.name}|${h.e.complex}`));
+    if (names.size === 1) for (const h of byComplex) consider(h.number, h.e, 6.5);
+  }
+  if (!hits.length) {
+    // Why not: a road or 동 the tables have, but not this number; or one no table has.
+    const all = parsed.flatMap(([, entries]) => entries);
+    const reason = forms.map(f => {
+      const kind = f.kind === Kind.ROAD ? SpecialKind.ROAD : SpecialKind.PARCEL;
+      return all.some(e => e.kind === kind && e.name === f.name) ? `${formText(f)}: 표에 없는 번호` : `${f.name}: 표에 없음`;
+    })[0] || '';
+    return {state: 'notMine', reason};
+  }
+  // The narrowest entry of each 구, then the 구 in that order.
+  const best = new Map();
+  for (const h of hits) {
+    const b = best.get(h.number);
+    if (!b || h.score > b.score || (h.score === b.score && width(h.e) < width(b.e))) best.set(h.number, h);
+  }
+  const ranked = [...best.values()].sort((a, b) => b.score - a.score || width(a.e) - width(b.e) || a.number - b.number);
+  return {cell: ranked[0].number, by: describe(ranked[0].e), others: ranked.slice(1).map(h => ({cell: h.number, by: describe(h.e)}))};
+}
+
 /**
  * The 구 for the converted address, given in both forms; `buildingName` is the server's name of the building and
  * `source` what was read off the mail's recipient, for the places and 단지 on the tables.
  * With the region's `data`, only entries that are real addresses there count (checkEntry).
  * Returns {cell} or {state: 'notConfigured' | 'notMine'}.
  */
-export function locate(tables, road, parcel, buildingName = '', source = '', data = null) {
-  const parsed = Object.entries(tables || {})
-    .map(([number, text]) => [+number, parse(text).entries.filter(e => checkEntry(e, data) !== 'missing')]);
-  if (!parsed.some(([, entries]) => entries.length)) return {state: 'notConfigured'};
-  const forms = [sortingAddress(road, Kind.ROAD), sortingAddress(parcel, Kind.PARCEL)].filter(Boolean);
-  const named = [buildingName, source].map(squeeze).filter(Boolean);
-  let best = null;
-  for (const [number, entries] of parsed) {
-    for (const e of entries) {
-      const hit = e.kind === SpecialKind.PLACE ? namedIn(e, named) : forms.some(form => matches(e, form));
-      if (!hit) continue;
-      const better = !best || specificity(e) > specificity(best.e) ||
-        (specificity(e) === specificity(best.e) && (width(e) < width(best.e) || (width(e) === width(best.e) && number < best.number)));
-      if (better) best = {number, e};
+export function locate(tables, road, parcel, buildingName = '', source = '', data = null, kept = null) {
+  const verdict = judge(tables, {roads: [road].filter(Boolean), parcels: [parcel].filter(Boolean), texts: [source], buildingName}, {data, kept});
+  return verdict.cell != null ? {cell: verdict.cell} : {state: verdict.state};
+}
+
+/**
+ * Where the tables have an address or name (구수 편집's search): rows {cell, by} of the entries that take the query, as
+ * an address ("초지2로 42", "초지동 736") or a name or part of one ("그린빌", "테크노").
+ */
+export function search(tables, query, data = null, kept = null) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const rows = [];
+  const forms = [sortingAddress(q, Kind.ROAD), sortingAddress(q, Kind.PARCEL)].filter(Boolean);
+  const key = nameKey(q);
+  for (const [number, text] of Object.entries(tables || {})) {
+    for (const e of parse(text).entries) {
+      const hit = forms.length ? e.kind !== SpecialKind.PLACE && forms.some(f => matches(e, f))
+        : nameKey(describe(e)).includes(key);
+      if (hit) rows.push({cell: +number, by: describe(e), missing: checkEntry(e, data, kept) === 'missing'});
     }
   }
-  return best ? {cell: best.number} : {state: 'notMine'};
+  return rows;
 }
 
 // ---- A photo of the 구분표 read into its 구 ----

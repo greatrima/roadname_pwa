@@ -24,9 +24,38 @@ function integralOf(gray, width, height) {
 }
 
 /**
+ * Light reflected off the acrylic the sheet stands behind: patches blown out to near white (1 = glare). A patch counts
+ * where most of the pixels around are at the top of the scale; a white sheet in good light stays below it.
+ */
+export function glareOf(gray, width, height) {
+  const r = Math.max(4, Math.round(Math.max(width, height) / 120)), W = width + 1;
+  const bright = new Uint8Array(gray.length);
+  for (let i = 0; i < gray.length; i++) bright[i] = gray[i] >= 248 ? 1 : 0;
+  const sum = integralOf(bright, width, height), glare = new Uint8Array(gray.length);
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(height, y + r + 1);
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(width, x + r + 1);
+      const share = (sum[y1 * W + x1] - sum[y0 * W + x1] - sum[y1 * W + x0] + sum[y0 * W + x0]) / ((y1 - y0) * (x1 - x0));
+      if (share >= 0.4) glare[y * width + x] = 1;
+    }
+  }
+  return glare;
+}
+
+/** The share of a box ({x, y, w, h}) the glare covers. */
+export function glareShare(glare, width, height, box) {
+  const x0 = Math.max(0, Math.round(box.x)), y0 = Math.max(0, Math.round(box.y));
+  const x1 = Math.min(width, Math.round(box.x + box.w)), y1 = Math.min(height, Math.round(box.y + box.h));
+  let on = 0, all = 0;
+  for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { all++; on += glare[y * width + x]; }
+  return all ? on / all : 0;
+}
+
+/**
  * Printed ink: clearly darker than the paper around it. The "KOREA POST" mark and the date stamped faintly behind
- * the sheet are only a little darker, and the shelf around the sheet is no paper, so neither is ink.
- * Returns {ink (1 = ink), mean (the local paper brightness)}.
+ * the sheet are only a little darker, and the shelf around the sheet is no paper, so neither is ink. Where the paper
+ * is washed out by reflected light, the letters left are faint too: there a smaller step counts.
  */
 export function inkOf(gray, width, height, contrast = 45) {
   const r = Math.max(6, Math.round(Math.max(width, height) / 70));
@@ -37,7 +66,8 @@ export function inkOf(gray, width, height, contrast = 45) {
       const x0 = Math.max(0, x - r), x1 = Math.min(width, x + r + 1);
       const mean = (sum[y1 * W + x1] - sum[y0 * W + x1] - sum[y1 * W + x0] + sum[y0 * W + x0]) / ((y1 - y0) * (x1 - x0));
       const g = gray[y * width + x];
-      if (mean > 140 && g < mean - contrast) ink[y * width + x] = 1;
+      const step = mean > 225 ? Math.max(16, contrast * (255 - mean) / 30) : contrast;
+      if (mean > 140 && g < mean - Math.min(contrast, step)) ink[y * width + x] = 1;
     }
   }
   return ink;
@@ -108,7 +138,7 @@ function joined(list, gap) {
  * `lines` the horizontal lines that cross the number column, top to bottom, each {x, y, slope} (y at x). Null when
  * no such table is there.
  */
-export function findTable(ink, width, height) {
+export function findTable(ink, width, height, glare = null) {
   const all = points(ink, width, height, Math.max(1, Math.round(width * height / 400000)));
   if (all.xs.length < 200) return null;
   // Vertical lines: narrow columns of ink nearly as long as the table, each at its own lean (seen from the side,
@@ -128,8 +158,11 @@ export function findTable(ink, width, height) {
     let best = 0, run = 0, gap = 0;
     for (let y = 0; y < height; y++) {
       const px = Math.round(x + (y - mid) * t);
-      const hit = px > 0 && px < width - 1 && (ink[y * width + px] || ink[y * width + px - 1] || ink[y * width + px + 1]);
+      const inside = px > 0 && px < width - 1;
+      const hit = inside && (ink[y * width + px] || ink[y * width + px - 1] || ink[y * width + px + 1]);
       if (hit) { run += gap + 1; gap = 0; if (run > best) best = run; }
+      // Washed out by reflected light: the line goes on under it, so the gap does not part it.
+      else if (inside && glare?.[y * width + px]) gap++;
       else if (++gap > 4) { run = 0; gap = 0; }
     }
     return best;
@@ -174,19 +207,31 @@ export function findTable(ink, width, height) {
     const right = rightLine.x - mid * rightLine.lean, rightLean = rightLine.lean;
     // Horizontal lines: rows where ink crosses the number column from side to side.
     const pad = Math.max(2, (column - left) * 0.15), from = left + pad, to = column - pad, span = to - from;
-    const rows = new Float64Array(height + 1);
+    const rows = new Float64Array(height + 1), glared = new Float64Array(height + 1);
     const middle = (from + to) / 2;
     for (let y = 0; y < height; y++) {
       const shift = y * lean;
       const x0 = Math.max(0, Math.floor(from + shift)), x1 = Math.min(width - 1, Math.ceil(to + shift));
       for (let x = x0; x <= x1; x++) {
-        if (!ink[y * width + x]) continue;
+        const on = ink[y * width + x], washed = !on && glare?.[y * width + x];
+        if (!on && !washed) continue;
         const r = Math.round(y - (x - middle - shift) * tilt);
-        if (r >= 0 && r <= height) rows[r]++;
+        if (r >= 0 && r <= height) { if (on) rows[r]++; else glared[r]++; }
       }
     }
-    // Fully across (a 구 number has strokes across part of it, never all) and thin.
-    const across = joined(runs(rows, span * 0.9).filter(([a, b]) => b - a <= Math.max(6, height * 0.005)), Math.max(2, height * 0.006)).map(([a, b]) => (a + b) / 2);
+    // Fully across (a 구 number has strokes across part of it, never all) and thin. A line broken by reflected light
+    // counts when what is missing is washed out, and the rest of it runs on across the sheet.
+    const whole = joined(runs(rows, span * 0.9).filter(([a, b]) => b - a <= Math.max(6, height * 0.005)), Math.max(2, height * 0.006)).map(([a, b]) => (a + b) / 2);
+    const broken = [];
+    if (glare) {
+      const seen = rows.map((v, i) => v >= span * 0.15 && v + glared[i] >= span * 0.9 ? v : 0);
+      for (const [a, b] of joined(runs(seen, 1).filter(([a, b]) => b - a <= Math.max(6, height * 0.005)), Math.max(2, height * 0.006))) {
+        const y = (a + b) / 2;
+        if (whole.some(w => Math.abs(w - y) < Math.max(8, height * 0.015))) continue;
+        if (acrossSheet(y) >= 0.6) broken.push(y);
+      }
+    }
+    const across = [...whole, ...broken].sort((a, b) => a - b);
     if (across.length < 2) return null;
     // Each line followed across the whole sheet for its own slope (the photo is seldom taken square on).
     const lines = across.map(y => {
@@ -208,6 +253,18 @@ export function findTable(ink, width, height) {
     const minCell = Math.max(8, height * 0.015);
     const kept = lines.filter((l, i) => i === 0 || l.y - lines[i - 1].y >= minCell);
     return kept.length >= 2 ? {left, column, right, lean, rightLean, lines: kept} : null;
+
+    /** The share of the sheet right of the number column a row at y crosses in ink (or glare). */
+    function acrossSheet(y) {
+      let hits = 0, all = 0;
+      for (let px = Math.round(column + y * lean); px <= right + y * rightLean; px += 2) {
+        const py = Math.round(y + (px - middle - y * lean) * tilt);
+        if (px < 0 || px >= width || py < 1 || py >= height - 1) continue;
+        all++;
+        if (ink[py * width + px] || ink[(py - 1) * width + px] || ink[(py + 1) * width + px] || glare[py * width + px]) hits++;
+      }
+      return all ? hits / all : 0;
+    }
   }
 }
 
@@ -231,4 +288,25 @@ export function boxOf(cell, x0, x1, margin = 0) {
   const ys = [lineY(cell.top, x0), lineY(cell.top, x1), lineY(cell.bottom, x0), lineY(cell.bottom, x1)];
   const top = Math.min(ys[0], ys[1]) - margin, bottom = Math.max(ys[2], ys[3]) + margin;
   return {x: Math.round(x0 - margin), y: Math.round(top), w: Math.round(x1 - x0 + 2 * margin), h: Math.round(bottom - top)};
+}
+
+/**
+ * Two reads of the same sheet (photographed from two angles, so the light reflects elsewhere) as one: each 구 from the
+ * read where less of its cell was washed out. Cells are matched by their 구 number; a 구 only one read has is kept.
+ * Reads are {cells: [{number, text, unsure, glare}], date}.
+ */
+export function mergeSheets(a, b) {
+  const better = (x, y) => (x.glare ?? 0) < (y.glare ?? 0) - 0.01 ? x : (y.glare ?? 0) < (x.glare ?? 0) - 0.01 ? y
+    : (y.unsure?.length ?? 0) < (x.unsure?.length ?? 0) ? y : x;
+  const byNumber = new Map(b.cells.filter(c => c.number > 0).map(c => [c.number, c]));
+  const used = new Set();
+  const cells = a.cells.map((c, i) => {
+    const other = c.number > 0 ? byNumber.get(c.number) : !b.cells.some(o => o.number > 0) || a.cells.length === b.cells.length ? b.cells[i] : null;
+    if (!other) return c;
+    used.add(other);
+    return better(c, other);
+  });
+  for (const c of b.cells) if (!used.has(c) && c.number > 0 && !cells.some(x => x.number === c.number)) cells.push(c);
+  const numbered = cells.every(c => c.number > 0);
+  return {cells: numbered ? cells.sort((x, y) => x.number - y.number) : cells, date: a.date > b.date ? a.date : b.date || a.date};
 }
